@@ -1,6 +1,6 @@
-import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Extension, Range } from "@codemirror/state";
-import { StateEffect } from "@codemirror/state";
+import { syntaxTree } from '@codemirror/language';
+import type { EditorState, Extension, Range } from '@codemirror/state';
+import { StateEffect } from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
@@ -8,17 +8,24 @@ import {
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
-} from "@codemirror/view";
+} from '@codemirror/view';
 import {
   createFrontmatterExtension,
   parseFrontmatterBlock,
-} from "./frontmatter";
-import { parseImagesInLine } from "./images";
+} from './frontmatter';
+import {
+  isAllowedDirectImageSrc,
+  isAllowedResolvedImageSrc,
+  isSvgDataImageSrc,
+  parseImagesInLine,
+} from './images';
+import { formatImageErrorLabel, resolveEditorLabels } from './labels';
+import type { EditorLabels } from './types';
 import {
   buildWikilinkDecorations,
   isPositionInCode,
   normalizeWikilinkTitle,
-} from "./wikilinks";
+} from './wikilinks';
 
 export interface LivePreviewOptions {
   onOpenLink?: (url: string) => void;
@@ -27,9 +34,17 @@ export interface LivePreviewOptions {
   getExistingTitles?: () => ReadonlySet<string>;
   /** Resolves an image source (relative path or remote URL) to a renderable URL. */
   resolveImageSrc?: (src: string) => Promise<string | null>;
+  /** Dynamic getter for resolveImageSrc (overrides static resolveImageSrc). */
+  getResolveImageSrc?: () => ((src: string) => Promise<string | null>) | undefined;
+  /** Allow `data:image/svg+xml` images (default: false). */
+  allowSvgImages?: boolean;
+  /** Dynamic getter for `allowSvgImages` (overrides static `allowSvgImages`). */
+  getAllowSvgImages?: () => boolean;
+  /** Dynamic getter for localized UI labels. */
+  getLabels?: () => Required<EditorLabels>;
 }
 
-/** Lightweight effect used to force decoration recomputation (e.g. note list changes). */
+/** Lightweight effect used to force decoration recomputation (e.g. note list or labels changes). */
 export const refreshLivePreviewEffect = StateEffect.define<null>();
 
 const EMPTY_TITLE_SET: ReadonlySet<string> = new Set<string>();
@@ -55,7 +70,7 @@ export function selectionIntersects(
  * Pure helper to toggle a Markdown task marker (`[ ]` <-> `[x]`) at a given offset.
  */
 export function toggleTaskMarkerText(marker: string): string {
-  return marker.toLowerCase() === "[x]" ? "[ ]" : "[x]";
+  return marker.toLowerCase() === '[x]' ? '[ ]' : '[x]';
 }
 
 /**
@@ -70,7 +85,9 @@ class CheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
     private readonly from: number,
-    private readonly to: number
+    private readonly to: number,
+    private readonly readOnly: boolean,
+    private readonly ariaLabel: string
   ) {
     super();
   }
@@ -79,19 +96,23 @@ class CheckboxWidget extends WidgetType {
     return (
       other.checked === this.checked &&
       other.from === this.from &&
-      other.to === this.to
+      other.to === this.to &&
+      other.readOnly === this.readOnly &&
+      other.ariaLabel === this.ariaLabel
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const input = document.createElement("input");
-    input.type = "checkbox";
+    const input = document.createElement('input');
+    input.type = 'checkbox';
     input.checked = this.checked;
-    input.className = "cm-lp-checkbox";
-    input.setAttribute("aria-label", this.checked ? "已完成" : "待办事项");
-    input.addEventListener("mousedown", (e) => {
+    input.disabled = this.readOnly;
+    input.className = 'cm-lp-checkbox';
+    input.setAttribute('aria-label', this.ariaLabel);
+    input.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (this.readOnly || view.state.readOnly) return;
       const current = view.state.sliceDoc(this.from, this.to);
       view.dispatch({
         changes: {
@@ -129,30 +150,30 @@ export function parseHighlightsInLine(
   let i = 0;
 
   while (i < len - 3) {
-    if (lineText[i] === "\\") {
+    if (lineText[i] === '\\') {
       i += 2;
       continue;
     }
     if (
-      lineText[i] === "=" &&
-      lineText[i + 1] === "=" &&
-      lineText[i + 2] !== "=" &&
-      (i === 0 || lineText[i - 1] !== "=")
+      lineText[i] === '=' &&
+      lineText[i + 1] === '=' &&
+      lineText[i + 2] !== '=' &&
+      (i === 0 || lineText[i - 1] !== '=')
     ) {
       const start = i;
       const contentStart = i + 2;
       let j = contentStart;
       let foundEnd = -1;
       while (j < len - 1) {
-        if (lineText[j] === "\\") {
+        if (lineText[j] === '\\') {
           j += 2;
           continue;
         }
         if (
-          lineText[j] === "=" &&
-          lineText[j + 1] === "=" &&
-          lineText[j + 2] !== "=" &&
-          lineText[j - 1] !== "="
+          lineText[j] === '=' &&
+          lineText[j + 1] === '=' &&
+          lineText[j + 2] !== '=' &&
+          lineText[j - 1] !== '='
         ) {
           if (j > contentStart) {
             const inner = lineText.slice(contentStart, j);
@@ -183,21 +204,24 @@ export function parseHighlightsInLine(
 }
 
 class HorizontalRuleWidget extends WidgetType {
-  constructor(private readonly lineTo: number) {
+  constructor(
+    private readonly lineTo: number,
+    private readonly ariaLabel: string
+  ) {
     super();
   }
 
   eq(other: HorizontalRuleWidget): boolean {
-    return other.lineTo === this.lineTo;
+    return other.lineTo === this.lineTo && other.ariaLabel === this.ariaLabel;
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const wrap = document.createElement("div");
-    wrap.className = "cm-lp-hr";
-    wrap.setAttribute("role", "separator");
-    wrap.setAttribute("aria-label", "分割线");
-    wrap.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-lp-hr';
+    wrap.setAttribute('role', 'separator');
+    wrap.setAttribute('aria-label', this.ariaLabel);
+    wrap.addEventListener('mousedown', (event) => {
+      if (event.button !== 0 || view.state.readOnly) return;
       event.preventDefault();
       event.stopPropagation();
       const pos = Math.max(0, Math.min(this.lineTo, view.state.doc.length));
@@ -265,7 +289,7 @@ function buildHighlightDecorations(
         }
 
         decos.push(
-          Decoration.mark({ class: "cm-lp-highlight" }).range(
+          Decoration.mark({ class: 'cm-lp-highlight' }).range(
             match.from,
             match.to
           )
@@ -287,10 +311,11 @@ interface ImageWidgetOptions {
   width?: number;
   from: number;
   to: number;
+  allowSvgImages: boolean;
+  loadingLabel: string;
+  errorLabelTemplate: string;
   resolveImageSrc?: (src: string) => Promise<string | null>;
 }
-
-const DIRECT_IMAGE_SRC_RE = /^(?:https?:\/\/|data:image\/)/i;
 
 class ImageWidget extends WidgetType {
   constructor(private readonly options: ImageWidgetOptions) {
@@ -304,25 +329,35 @@ class ImageWidget extends WidgetType {
       other.options.width === this.options.width &&
       other.options.from === this.options.from &&
       other.options.to === this.options.to &&
+      other.options.allowSvgImages === this.options.allowSvgImages &&
+      other.options.loadingLabel === this.options.loadingLabel &&
+      other.options.errorLabelTemplate === this.options.errorLabelTemplate &&
       other.options.resolveImageSrc === this.options.resolveImageSrc
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const { src, alt, width, to, resolveImageSrc } = this.options;
-    const wrap = document.createElement("div");
-    wrap.className = "cm-lp-image-wrap is-loading";
-    wrap.setAttribute("data-image-src", src);
+    const {
+      src,
+      alt,
+      width,
+      to,
+      allowSvgImages,
+      loadingLabel,
+      errorLabelTemplate,
+      resolveImageSrc,
+    } = this.options;
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-lp-image-wrap is-loading';
+    wrap.setAttribute('data-image-src', src);
 
-    const loading = document.createElement("div");
-    loading.className = "cm-lp-image-placeholder";
-    loading.textContent = "正在加载图片…";
+    const loading = document.createElement('div');
+    loading.className = 'cm-lp-image-placeholder';
+    loading.textContent = loadingLabel;
     wrap.appendChild(loading);
 
-    // Clicking the preview moves the caret to the end of the raw Markdown
-    // image syntax and focuses the editor so it can be inspected or edited.
-    wrap.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
+    wrap.addEventListener('mousedown', (event) => {
+      if (event.button !== 0 || view.state.readOnly) return;
       event.preventDefault();
       event.stopPropagation();
       const pos = Math.max(0, Math.min(to, view.state.doc.length));
@@ -333,37 +368,52 @@ class ImageWidget extends WidgetType {
       view.focus();
     });
 
-    const isDisposed = () => wrap.dataset.lpDisposed === "1";
+    const isDisposed = () => wrap.dataset.lpDisposed === '1';
 
     const showError = () => {
       if (isDisposed()) return;
-      wrap.classList.remove("is-loading", "is-loaded");
-      wrap.classList.add("is-error");
-      const error = document.createElement("div");
-      error.className = "cm-lp-image-error";
-      error.textContent = `无法加载图片：${src}`;
+      wrap.classList.remove('is-loading', 'is-loaded');
+      wrap.classList.add('is-error');
+      const error = document.createElement('div');
+      error.className = 'cm-lp-image-error';
+      error.textContent = formatImageErrorLabel(errorLabelTemplate, src);
       wrap.replaceChildren(error);
+      view.requestMeasure();
     };
 
     const showImage = (resolved: string) => {
       if (isDisposed()) return;
-      const img = document.createElement("img");
-      img.className = "cm-lp-image";
+      const img = document.createElement('img');
+      img.className = 'cm-lp-image';
       img.alt = alt || src;
       img.draggable = false;
-      img.src = resolved;
       if (width !== undefined && Number.isFinite(width) && width > 0) {
         img.style.maxWidth = `min(100%, ${Math.round(width)}px)`;
       }
-      img.addEventListener("error", () => showError(), { once: true });
-      wrap.classList.remove("is-loading", "is-error");
-      wrap.classList.add("is-loaded");
+      img.addEventListener(
+        'load',
+        () => {
+          if (!isDisposed()) {
+            view.requestMeasure();
+          }
+        },
+        { once: true }
+      );
+      img.addEventListener('error', () => showError(), { once: true });
+      img.src = resolved;
+      wrap.classList.remove('is-loading', 'is-error');
+      wrap.classList.add('is-loaded');
       wrap.replaceChildren(img);
     };
 
+    if (isSvgDataImageSrc(src) && !allowSvgImages) {
+      showError();
+      return wrap;
+    }
+
     if (!resolveImageSrc) {
-      if (DIRECT_IMAGE_SRC_RE.test(src)) {
-        showImage(src);
+      if (isAllowedDirectImageSrc(src, allowSvgImages)) {
+        showImage(src.trim());
       } else {
         showError();
       }
@@ -374,7 +424,7 @@ class ImageWidget extends WidgetType {
       .then(() => resolveImageSrc(src))
       .then((resolved) => {
         if (isDisposed()) return;
-        if (resolved) {
+        if (resolved && isAllowedResolvedImageSrc(resolved, allowSvgImages)) {
           showImage(resolved);
         } else {
           showError();
@@ -386,7 +436,7 @@ class ImageWidget extends WidgetType {
   }
 
   destroy(dom: HTMLElement): void {
-    dom.dataset.lpDisposed = "1";
+    dom.dataset.lpDisposed = '1';
   }
 
   ignoreEvent(): boolean {
@@ -398,6 +448,8 @@ function buildImageDecorations(
   state: EditorState,
   visibleRanges: readonly { from: number; to: number }[],
   frontmatter: { from: number; to: number } | null,
+  allowSvgImages: boolean,
+  labels: Required<EditorLabels>,
   resolveImageSrc?: (src: string) => Promise<string | null>
 ): Range<Decoration>[] {
   const decos: Range<Decoration>[] = [];
@@ -445,6 +497,9 @@ function buildImageDecorations(
               width: match.width,
               from: match.from,
               to: match.to,
+              allowSvgImages,
+              loadingLabel: labels.imageLoading,
+              errorLabelTemplate: labels.imageError,
               resolveImageSrc,
             }),
           }).range(match.from, match.to)
@@ -463,14 +518,16 @@ function buildDecorations(
   const { state } = view;
   const decos: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
+  const labels = options.getLabels ? options.getLabels() : resolveEditorLabels();
+  const allowSvgImages = options.getAllowSvgImages
+    ? options.getAllowSvgImages()
+    : Boolean(options.allowSvgImages);
 
   const frontmatter = parseFrontmatterBlock(state.doc.toString());
   const frontmatterRange = frontmatter
     ? {
         from: frontmatter.from,
-        to: state.doc.lineAt(
-          Math.min(frontmatter.to, state.doc.length)
-        ).to,
+        to: state.doc.lineAt(Math.min(frontmatter.to, state.doc.length)).to,
       }
     : null;
 
@@ -485,44 +542,44 @@ function buildDecorations(
       enter(node) {
         const name = node.name;
 
-        // Never apply Markdown live preview decorations inside Frontmatter.
         if (frontmatterRange && node.from < frontmatterRange.to) {
           return;
         }
 
-        // Inline images are rendered by line-level parsing below. Skip
-        // descending into Image nodes so inner syntax (such as the fake Link
-        // Lezer creates for `![[foo.png]]` or emphasis inside alt text) can
-        // never produce overlapping replace decorations.
-        if (name === "Image") {
+        if (name === 'Image') {
           return false;
         }
 
         // 1. Interactive task checkboxes: `- [ ] ` / `- [x] `
-        if (name === "TaskMarker") {
+        if (name === 'TaskMarker') {
           const text = state.sliceDoc(node.from, node.to);
-          const checked = text.toLowerCase() === "[x]";
+          const checked = text.toLowerCase() === '[x]';
           const line = state.doc.lineAt(node.from);
           if (checked) {
             const markFrom = Math.min(node.to + 1, line.to);
             if (markFrom < line.to) {
               decos.push(
-                Decoration.mark({ class: "cm-lp-task-done" }).range(
+                Decoration.mark({ class: 'cm-lp-task-done' }).range(
                   markFrom,
                   line.to
                 )
               );
             }
           }
-          // When cursor is not touching the marker or leading list bullet, replace `- [ ]` cleanly with checkbox
           const listItem = node.node.parent?.parent;
-          const listMark = listItem?.getChild("ListMark");
+          const listMark = listItem?.getChild('ListMark');
           const replaceFrom =
             listMark && listMark.to <= node.from ? listMark.from : node.from;
           if (!selectionIntersects(state, replaceFrom, node.to)) {
             decos.push(
               Decoration.replace({
-                widget: new CheckboxWidget(checked, node.from, node.to),
+                widget: new CheckboxWidget(
+                  checked,
+                  node.from,
+                  node.to,
+                  state.readOnly,
+                  checked ? labels.taskDoneAria : labels.taskTodoAria
+                ),
               }).range(replaceFrom, node.to)
             );
           }
@@ -530,8 +587,8 @@ function buildDecorations(
         }
 
         // 2. Headings (# .. ######)
-        if (name.startsWith("ATXHeading")) {
-          const level = name.slice("ATXHeading".length);
+        if (name.startsWith('ATXHeading')) {
+          const level = name.slice('ATXHeading'.length);
           const line = state.doc.lineAt(node.from);
           decos.push(
             Decoration.line({ class: `cm-lp-heading cm-lp-h${level}` }).range(
@@ -539,10 +596,10 @@ function buildDecorations(
             )
           );
           if (!selectionIntersects(state, line.from, line.to)) {
-            const mark = node.node.getChild("HeaderMark");
+            const mark = node.node.getChild('HeaderMark');
             if (mark) {
               const hideTo =
-                state.sliceDoc(mark.to, mark.to + 1) === " "
+                state.sliceDoc(mark.to, mark.to + 1) === ' '
                   ? mark.to + 1
                   : mark.to;
               decos.push(Decoration.replace({}).range(mark.from, hideTo));
@@ -552,21 +609,23 @@ function buildDecorations(
         }
 
         // 3. Blockquotes (> ...)
-        if (name === "Blockquote") {
+        if (name === 'Blockquote') {
           const startLine = state.doc.lineAt(node.from).number;
           const endLine = state.doc.lineAt(node.to).number;
           for (let ln = startLine; ln <= endLine; ln += 1) {
             const line = state.doc.line(ln);
-            decos.push(Decoration.line({ class: "cm-lp-quote" }).range(line.from));
+            decos.push(
+              Decoration.line({ class: 'cm-lp-quote' }).range(line.from)
+            );
           }
           return;
         }
 
-        if (name === "QuoteMark") {
+        if (name === 'QuoteMark') {
           const line = state.doc.lineAt(node.from);
           if (!selectionIntersects(state, line.from, line.to)) {
             const hideTo =
-              state.sliceDoc(node.to, node.to + 1) === " "
+              state.sliceDoc(node.to, node.to + 1) === ' '
                 ? node.to + 1
                 : node.to;
             decos.push(Decoration.replace({}).range(node.from, hideTo));
@@ -576,29 +635,29 @@ function buildDecorations(
 
         // 4. Inline formatting: Strong, Emphasis, Strikethrough, InlineCode
         if (
-          name === "StrongEmphasis" ||
-          name === "Emphasis" ||
-          name === "Strikethrough" ||
-          name === "InlineCode"
+          name === 'StrongEmphasis' ||
+          name === 'Emphasis' ||
+          name === 'Strikethrough' ||
+          name === 'InlineCode'
         ) {
           const cls =
-            name === "StrongEmphasis"
-              ? "cm-lp-strong"
-              : name === "Emphasis"
-                ? "cm-lp-em"
-                : name === "Strikethrough"
-                  ? "cm-lp-strike"
-                  : "cm-lp-code";
+            name === 'StrongEmphasis'
+              ? 'cm-lp-strong'
+              : name === 'Emphasis'
+                ? 'cm-lp-em'
+                : name === 'Strikethrough'
+                  ? 'cm-lp-strike'
+                  : 'cm-lp-code';
 
           decos.push(Decoration.mark({ class: cls }).range(node.from, node.to));
 
           if (!selectionIntersects(state, node.from, node.to)) {
             const markName =
-              name === "InlineCode"
-                ? "CodeMark"
-                : name === "Strikethrough"
-                  ? "StrikethroughMark"
-                  : "EmphasisMark";
+              name === 'InlineCode'
+                ? 'CodeMark'
+                : name === 'Strikethrough'
+                  ? 'StrikethroughMark'
+                  : 'EmphasisMark';
             const marks = node.node.getChildren(markName);
             for (const m of marks) {
               decos.push(Decoration.replace({}).range(m.from, m.to));
@@ -608,15 +667,15 @@ function buildDecorations(
         }
 
         // 4.5 Horizontal Rule (`---`, `***`, `___`)
-        if (name === "HorizontalRule") {
+        if (name === 'HorizontalRule') {
           const line = state.doc.lineAt(node.from);
           decos.push(
-            Decoration.line({ class: "cm-lp-hr-line" }).range(line.from)
+            Decoration.line({ class: 'cm-lp-hr-line' }).range(line.from)
           );
           if (!selectionIntersects(state, line.from, line.to)) {
             decos.push(
               Decoration.replace({
-                widget: new HorizontalRuleWidget(line.to),
+                widget: new HorizontalRuleWidget(line.to, labels.hrAria),
               }).range(node.from, node.to)
             );
           }
@@ -624,24 +683,24 @@ function buildDecorations(
         }
 
         // 5. Links: [label](url)
-        if (name === "Link") {
-          if (node.node.parent?.name === "Image") return;
+        if (name === 'Link') {
+          if (node.node.parent?.name === 'Image') return;
           const active = selectionIntersects(state, node.from, node.to);
           if (!active) {
-            const marks = node.node.getChildren("LinkMark");
-            const urlNode = node.node.getChild("URL");
-            if (marks.length >= 2 && urlNode) {
-              const openBracket = marks[0];
-              const closeBracket = marks[1];
+            const marks = node.node.getChildren('LinkMark');
+            const urlNode = node.node.getChild('URL');
+            const openBracket = marks[0];
+            const closeBracket = marks[1];
+            if (openBracket && closeBracket && urlNode) {
               const rawUrl = state.sliceDoc(urlNode.from, urlNode.to);
               decos.push(
                 Decoration.replace({}).range(openBracket.from, openBracket.to)
               );
               decos.push(
                 Decoration.mark({
-                  class: "cm-lp-link",
+                  class: 'cm-lp-link',
                   attributes: isSafeHttpUrl(rawUrl)
-                    ? { "data-href": rawUrl }
+                    ? { 'data-href': rawUrl }
                     : undefined,
                 }).range(openBracket.to, closeBracket.from)
               );
@@ -655,11 +714,16 @@ function buildDecorations(
     });
   }
 
+  const activeResolveImageSrc = options.getResolveImageSrc
+    ? options.getResolveImageSrc()
+    : options.resolveImageSrc;
   const imageDecos = buildImageDecorations(
     state,
     view.visibleRanges,
     frontmatterRange,
-    options.resolveImageSrc
+    allowSvgImages,
+    labels,
+    activeResolveImageSrc
   );
   const imageRanges = imageDecos.map((deco) => ({
     from: deco.from,
@@ -706,13 +770,13 @@ export function createLivePreviewExtension(
   getExistingTitles?: () => ReadonlySet<string>
 ): Extension {
   const options: LivePreviewOptions =
-    typeof onOpenLinkOrOptions === "function"
+    typeof onOpenLinkOrOptions === 'function'
       ? {
           onOpenLink: onOpenLinkOrOptions,
           onOpenWikilink,
           getExistingTitles,
         }
-      : onOpenLinkOrOptions ?? {};
+      : (onOpenLinkOrOptions ?? {});
 
   const plugin = ViewPlugin.fromClass(
     class {
@@ -747,9 +811,8 @@ export function createLivePreviewExtension(
     mousedown(event) {
       const target = event.target as HTMLElement | null;
 
-      // Wikilink click (rendered Live Preview state, no Alt): open/create note.
       if (!event.altKey) {
-        const wikilinkEl = target?.closest<HTMLElement>("[data-wikilink]");
+        const wikilinkEl = target?.closest<HTMLElement>('[data-wikilink]');
         const wikilinkTarget = wikilinkEl?.dataset.wikilink;
         if (wikilinkTarget && options.onOpenWikilink) {
           event.preventDefault();
@@ -758,13 +821,10 @@ export function createLivePreviewExtension(
         }
       }
 
-      if (
-        !options.onOpenLink ||
-        !(event.ctrlKey || event.metaKey)
-      ) {
+      if (!options.onOpenLink || !(event.ctrlKey || event.metaKey)) {
         return false;
       }
-      const linkEl = target?.closest<HTMLElement>("[data-href]");
+      const linkEl = target?.closest<HTMLElement>('[data-href]');
       const href = linkEl?.dataset.href;
       if (href && isSafeHttpUrl(href)) {
         event.preventDefault();
@@ -775,7 +835,14 @@ export function createLivePreviewExtension(
     },
   });
 
-  return [plugin, linkHandler, createFrontmatterExtension(options.onOpenWikilink)];
+  return [
+    plugin,
+    linkHandler,
+    createFrontmatterExtension({
+      onOpenWikilink: options.onOpenWikilink,
+      getLabels: options.getLabels,
+    }),
+  ];
 }
 
 export const livePreviewExtension = createLivePreviewExtension();

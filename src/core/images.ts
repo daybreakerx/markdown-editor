@@ -1,4 +1,4 @@
-export type ImageSyntax = "markdown" | "wiki";
+export type ImageSyntax = 'markdown' | 'wiki';
 
 export interface ImageMatch {
   from: number;
@@ -11,13 +11,60 @@ export interface ImageMatch {
 
 const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
 
+/**
+ * Safe direct image URLs: only http(s):// and raster data:image/* (png/jpeg/jpg/webp/gif).
+ * `data:image/svg+xml` is explicitly excluded by default to prevent SVG script execution.
+ */
+export const DIRECT_RASTER_IMAGE_SRC_RE =
+  /^(?:https?:\/\/|data:image\/(?:png|jpeg|jpg|webp|gif);)/i;
+
+const SVG_DATA_IMAGE_SRC_RE = /^data:image\/svg\+xml[;,]/i;
+
+const RESOLVED_SAFE_SCHEME_RE =
+  /^(?:https?:\/\/|blob:|asset:\/\/|file:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|jpg|webp|gif);)/i;
+
+export function isSvgDataImageSrc(src: string): boolean {
+  return SVG_DATA_IMAGE_SRC_RE.test(src.trim());
+}
+
+/**
+ * Checks whether an un-resolved image `src` can be rendered directly in an `<img>`.
+ * Disallows `data:image/svg+xml` unless `allowSvgImages` is explicitly `true`.
+ */
+export function isAllowedDirectImageSrc(
+  src: string,
+  allowSvgImages = false
+): boolean {
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  if (DIRECT_RASTER_IMAGE_SRC_RE.test(trimmed)) return true;
+  if (allowSvgImages && SVG_DATA_IMAGE_SRC_RE.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Checks whether a URL returned by `resolveImageSrc` is safe to assign to `<img src>`.
+ * Rejects `javascript:`, `data:text/html`, and `data:image/svg+xml` (unless `allowSvgImages` is `true`).
+ */
+export function isAllowedResolvedImageSrc(
+  url: string,
+  allowSvgImages = false
+): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (SVG_DATA_IMAGE_SRC_RE.test(trimmed)) {
+    return allowSvgImages;
+  }
+  return RESOLVED_SAFE_SCHEME_RE.test(trimmed);
+}
+
 function isImageExtension(path: string): boolean {
   return IMAGE_EXTENSION_RE.test(path);
 }
 
 function parseWikiWidth(raw: string): number | undefined {
   const match = /^(\d+)(?:x\d+)?$/i.exec(raw.trim());
-  if (!match) return undefined;
+  if (!match?.[1]) return undefined;
   const width = Number.parseInt(match[1], 10);
   return Number.isFinite(width) && width > 0 ? width : undefined;
 }
@@ -38,32 +85,30 @@ function parseMarkdownImageAt(
   start: number
 ): ParsedMarkdownImage | null {
   const altStart = start + 2;
-  const closeBracket = text.indexOf("]", altStart);
+  const closeBracket = text.indexOf(']', altStart);
   if (closeBracket < 0) return null;
 
   const openParen = closeBracket + 1;
-  if (text[openParen] !== "(") return null;
+  if (text[openParen] !== '(') return null;
 
-  // Scan for the matching closing parenthesis, respecting `<...>` destinations
-  // and nested parentheses in relative paths.
   let depth = 1;
   let inAngle = false;
   let closeParen = -1;
   for (let i = openParen + 1; i < text.length; i += 1) {
     const ch = text[i];
     if (inAngle) {
-      if (ch === ">") inAngle = false;
+      if (ch === '>') inAngle = false;
       continue;
     }
-    if (ch === "<") {
+    if (ch === '<') {
       inAngle = true;
       continue;
     }
-    if (ch === "(") {
+    if (ch === '(') {
       depth += 1;
       continue;
     }
-    if (ch === ")") {
+    if (ch === ')') {
       depth -= 1;
       if (depth === 0) {
         closeParen = i;
@@ -77,8 +122,8 @@ function parseMarkdownImageAt(
   if (!content) return null;
 
   let src: string;
-  if (content.startsWith("<")) {
-    const closeAngle = content.indexOf(">");
+  if (content.startsWith('<')) {
+    const closeAngle = content.indexOf('>');
     if (closeAngle < 0) return null;
     src = content.slice(1, closeAngle).trim();
   } else {
@@ -101,9 +146,6 @@ function parseMarkdownImageAt(
  * - Standard Markdown images: `![alt](path)`, `![alt](<path with spaces>)`
  * - Obsidian image embeds: `![[path]]`, `![[path|width]]` (only when `path`
  *   ends with a common image extension, case-insensitive)
- *
- * Cross-line syntax and unclosed constructs are ignored. Offsets are shifted
- * by `lineFrom` so they can be used directly with CodeMirror positions.
  */
 export function parseImagesInLine(
   text: string,
@@ -113,19 +155,19 @@ export function parseImagesInLine(
   let i = 0;
 
   while (i < text.length) {
-    if (text[i] !== "!") {
+    if (text[i] !== '!') {
       i += 1;
       continue;
     }
 
     // 1. Obsidian embed: ![[path]] / ![[path|width]]
-    if (text.startsWith("![[", i)) {
-      const close = text.indexOf("]]", i + 3);
+    if (text.startsWith('![[', i)) {
+      const close = text.indexOf(']]', i + 3);
       if (close >= 0) {
         const inner = text.slice(i + 3, close);
-        const pipeIndex = inner.indexOf("|");
+        const pipeIndex = inner.indexOf('|');
         const pathRaw = pipeIndex >= 0 ? inner.slice(0, pipeIndex) : inner;
-        const widthRaw = pipeIndex >= 0 ? inner.slice(pipeIndex + 1) : "";
+        const widthRaw = pipeIndex >= 0 ? inner.slice(pipeIndex + 1) : '';
         const src = pathRaw.trim();
 
         if (src && isImageExtension(src)) {
@@ -134,14 +176,12 @@ export function parseImagesInLine(
             from: lineFrom + i,
             to: lineFrom + close + 2,
             src,
-            alt: "",
-            syntax: "wiki",
+            alt: '',
+            syntax: 'wiki',
           };
           if (width !== undefined) match.width = width;
           matches.push(match);
         }
-        // Skip the whole embed either way so non-image embeds such as
-        // `![[其他笔记]]` are never reinterpreted as Markdown images.
         i = close + 2;
         continue;
       }
@@ -150,7 +190,7 @@ export function parseImagesInLine(
     }
 
     // 2. Standard Markdown image: ![alt](path)
-    if (text[i + 1] === "[") {
+    if (text[i + 1] === '[') {
       const parsed = parseMarkdownImageAt(text, i);
       if (parsed) {
         matches.push({
@@ -158,7 +198,7 @@ export function parseImagesInLine(
           to: lineFrom + parsed.end,
           src: parsed.src,
           alt: parsed.alt,
-          syntax: "markdown",
+          syntax: 'markdown',
         });
         i = parsed.end;
         continue;

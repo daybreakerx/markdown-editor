@@ -1,1 +1,17 @@
-export type { EditorMode } from '../core/index';
+export type {
+  EditorLabels,
+  EditorMode,
+  InsertMarkdownPayload,
+  UploadedImageResult,
+} from '../core/types';
+
+export {
+  MarkdownReadingView,
+  type MarkdownReadingViewProps,
+} from './MarkdownReadingView';
+
+export {
+  ObsidianMarkdownEditor,
+  type ObsidianMarkdownEditorHandle,
+  type ObsidianMarkdownEditorProps,
+} from './ObsidianMarkdownEditor';

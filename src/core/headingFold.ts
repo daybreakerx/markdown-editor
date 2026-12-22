@@ -4,14 +4,14 @@ import {
   foldedRanges,
   foldService,
   unfoldEffect,
-} from "@codemirror/language";
+} from '@codemirror/language';
 import {
   Annotation,
   type EditorState,
   type Extension,
   type Range,
   type Text,
-} from "@codemirror/state";
+} from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
@@ -19,14 +19,16 @@ import {
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
-} from "@codemirror/view";
-import { parseFrontmatterBlock } from "./frontmatter";
+} from '@codemirror/view';
+import { parseFrontmatterBlock } from './frontmatter';
+import { resolveEditorLabels } from './labels';
+import type { EditorLabels } from './types';
 
 export interface MarkdownHeadingSection {
   lineNumber: number;
   level: number;
   text: string;
-  /** Stable heading fingerprint persisted in `.daynote/meta.json` (`level:text#occurrence`). */
+  /** Stable heading fingerprint (`level:text#occurrence`). */
   fingerprint: string;
   lineFrom: number;
   lineTo: number;
@@ -67,7 +69,7 @@ export function parseMarkdownHeadings(doc: Text): MarkdownHeadingSection[] {
   const occurrences = new Map<string, number>();
 
   let inFence = false;
-  let fenceChar = "";
+  let fenceChar = '';
   let fenceLen = 0;
 
   for (let lineNumber = 1; lineNumber <= doc.lines; lineNumber += 1) {
@@ -79,22 +81,22 @@ export function parseMarkdownHeadings(doc: Text): MarkdownHeadingSection[] {
       const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
       if (closeRe.test(text)) {
         inFence = false;
-        fenceChar = "";
+        fenceChar = '';
         fenceLen = 0;
       }
       continue;
     }
 
     const fenceMatch = FENCE_OPEN_RE.exec(text);
-    if (fenceMatch) {
+    if (fenceMatch?.[1]) {
       inFence = true;
-      fenceChar = fenceMatch[1][0];
+      fenceChar = fenceMatch[1][0] ?? '`';
       fenceLen = fenceMatch[1].length;
       continue;
     }
 
     const match = ATX_HEADING_RE.exec(text);
-    if (!match) continue;
+    if (!match?.[1] || !match[2]) continue;
 
     const level = match[1].length;
     const headingText = match[2].trim();
@@ -115,14 +117,13 @@ export function parseMarkdownHeadings(doc: Text): MarkdownHeadingSection[] {
   return rawHeadings.map((heading, idx) => {
     let endLineNumber = doc.lines;
     for (let nextIdx = idx + 1; nextIdx < rawHeadings.length; nextIdx += 1) {
-      if (rawHeadings[nextIdx].level <= heading.level) {
-        endLineNumber = rawHeadings[nextIdx].lineNumber - 1;
+      const nextHeading = rawHeadings[nextIdx];
+      if (nextHeading && nextHeading.level <= heading.level) {
+        endLineNumber = nextHeading.lineNumber - 1;
         break;
       }
     }
 
-    // Trim trailing blank lines only if there is at least one content line,
-    // keeping a clean boundary before the next sibling heading.
     let foldEndLine = endLineNumber;
     while (
       foldEndLine > heading.lineNumber &&
@@ -196,7 +197,9 @@ class HeadingFoldToggleWidget extends WidgetType {
   constructor(
     private readonly folded: boolean,
     private readonly foldFrom: number,
-    private readonly foldTo: number
+    private readonly foldTo: number,
+    private readonly foldAria: string,
+    private readonly unfoldAria: string
   ) {
     super();
   }
@@ -205,21 +208,38 @@ class HeadingFoldToggleWidget extends WidgetType {
     return (
       other.folded === this.folded &&
       other.foldFrom === this.foldFrom &&
-      other.foldTo === this.foldTo
+      other.foldTo === this.foldTo &&
+      other.foldAria === this.foldAria &&
+      other.unfoldAria === this.unfoldAria
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `cm-heading-fold-toggle${this.folded ? " is-folded" : ""}`;
-    button.setAttribute("aria-label", this.folded ? "展开标题内容" : "折叠标题内容");
-    button.setAttribute("aria-expanded", String(!this.folded));
-    button.title = this.folded ? "展开" : "折叠";
-    button.innerHTML =
-      '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `cm-heading-fold-toggle${this.folded ? ' is-folded' : ''}`;
+    const label = this.folded ? this.unfoldAria : this.foldAria;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-expanded', String(!this.folded));
+    button.title = label;
 
-    button.addEventListener("mousedown", (event) => {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('width', '11');
+    svg.setAttribute('height', '11');
+    svg.setAttribute('viewBox', '0 0 12 12');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svgNs, 'path');
+    path.setAttribute('d', 'M3 4.5L6 7.5L9 4.5');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.6');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+    button.appendChild(svg);
+
+    button.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
@@ -237,11 +257,15 @@ class HeadingFoldToggleWidget extends WidgetType {
   }
 }
 
-function buildHeadingToggleDecorations(view: EditorView): DecorationSet {
+function buildHeadingToggleDecorations(
+  view: EditorView,
+  options: HeadingFoldOptions
+): DecorationSet {
   const { state } = view;
   const headings = parseMarkdownHeadings(state.doc);
   if (headings.length === 0) return Decoration.none;
 
+  const labels = options.getLabels ? options.getLabels() : resolveEditorLabels();
   const decos: Range<Decoration>[] = [];
   for (const heading of headings) {
     if (!heading.foldable) continue;
@@ -256,7 +280,9 @@ function buildHeadingToggleDecorations(view: EditorView): DecorationSet {
         widget: new HeadingFoldToggleWidget(
           folded,
           heading.foldFrom,
-          heading.foldTo
+          heading.foldTo,
+          labels.foldHeadingAria,
+          labels.unfoldHeadingAria
         ),
         side: -1,
       }).range(heading.lineFrom)
@@ -268,6 +294,7 @@ function buildHeadingToggleDecorations(view: EditorView): DecorationSet {
 
 export interface HeadingFoldOptions {
   onFoldedHeadingsChange?: (fingerprints: string[]) => void;
+  getLabels?: () => Required<EditorLabels>;
 }
 
 export function createHeadingFoldExtension(
@@ -285,13 +312,16 @@ export function createHeadingFoldExtension(
 
   const folding = codeFolding({
     placeholderDOM(view, onclick) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "cm-heading-fold-placeholder";
-      btn.textContent = "···";
-      btn.setAttribute("aria-label", "展开已折叠内容");
-      btn.title = "点击展开";
-      btn.addEventListener("mousedown", (event) => {
+      const labels = options.getLabels
+        ? options.getLabels()
+        : resolveEditorLabels();
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cm-heading-fold-placeholder';
+      btn.textContent = '···';
+      btn.setAttribute('aria-label', labels.unfoldHeadingAria);
+      btn.title = labels.unfoldHeadingAria;
+      btn.addEventListener('mousedown', (event) => {
         event.preventDefault();
         event.stopPropagation();
         onclick(event);
@@ -306,7 +336,7 @@ export function createHeadingFoldExtension(
       decorations: DecorationSet;
 
       constructor(view: EditorView) {
-        this.decorations = buildHeadingToggleDecorations(view);
+        this.decorations = buildHeadingToggleDecorations(view, options);
       }
 
       update(update: ViewUpdate) {
@@ -316,7 +346,10 @@ export function createHeadingFoldExtension(
           )
         );
         if (update.docChanged || update.viewportChanged || foldChanged) {
-          this.decorations = buildHeadingToggleDecorations(update.view);
+          this.decorations = buildHeadingToggleDecorations(
+            update.view,
+            options
+          );
         }
       }
     },
@@ -343,7 +376,7 @@ export function createHeadingFoldExtension(
     if (!foldChanged) return;
 
     const nextFingerprints = collectFoldedHeadingFingerprints(update.state);
-    const nextKey = nextFingerprints.join("\u0000");
+    const nextKey = nextFingerprints.join('\u0000');
     if (nextKey === lastEmittedKey) return;
     lastEmittedKey = nextKey;
     options.onFoldedHeadingsChange(nextFingerprints);
