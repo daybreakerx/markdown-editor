@@ -927,7 +927,7 @@
   padding-left: 1.4em;
 }
 
-.dme-reading ul.dme-list {
+.dme-reading ul.dme-list:not(.dme-task-list) {
   list-style-type: disc;
 }
 
