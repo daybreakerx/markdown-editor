@@ -1,7 +1,8 @@
-import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Range } from "@codemirror/state";
-import type { SyntaxNode, Tree } from "@lezer/common";
-import { Decoration } from "@codemirror/view";
+import { syntaxTree } from '@codemirror/language';
+import type { EditorState, Range } from '@codemirror/state';
+import type { SyntaxNode, Tree } from '@lezer/common';
+import { Decoration } from '@codemirror/view';
+import { DEFAULT_EDITOR_LABELS, formatWikilinkCreateLabel } from './labels';
 
 export interface WikilinkMatch {
   from: number;
@@ -32,7 +33,7 @@ export interface WikilinkDecorationOptions {
   hasNote?: (target: string) => boolean;
 }
 
-const CODE_NODE_NAMES = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
+const CODE_NODE_NAMES = new Set(['InlineCode', 'FencedCode', 'CodeBlock']);
 
 /**
  * Parses Obsidian wikilinks inside a single line of Markdown.
@@ -52,25 +53,25 @@ export function parseWikilinksInLine(
   while (match !== null) {
     const raw = match[0];
     const start = match.index;
-    const embedded = start > 0 && text[start - 1] === "!";
-    if (!embedded) {
-      const inner = match[1];
+    const embedded = start > 0 && text[start - 1] === '!';
+    const inner = match[1];
+    if (!embedded && inner !== undefined) {
       if (inner.trim().length > 0) {
-        const pipeIndex = inner.indexOf("|");
+        const pipeIndex = inner.indexOf('|');
         const targetPartRaw =
           pipeIndex >= 0 ? inner.slice(0, pipeIndex) : inner;
         const alias =
-          pipeIndex >= 0 ? inner.slice(pipeIndex + 1).trim() : "";
+          pipeIndex >= 0 ? inner.slice(pipeIndex + 1).trim() : '';
         const targetPart = targetPartRaw.trim();
 
         if (targetPart.length > 0) {
-          const hashIndex = targetPart.indexOf("#");
+          const hashIndex = targetPart.indexOf('#');
           const target =
             hashIndex >= 0
               ? targetPart.slice(0, hashIndex).trim()
               : targetPart;
           const heading =
-            hashIndex >= 0 ? targetPart.slice(hashIndex + 1).trim() : "";
+            hashIndex >= 0 ? targetPart.slice(hashIndex + 1).trim() : '';
 
           if (target.length > 0) {
             const displayText =
@@ -138,16 +139,16 @@ export function findWikilinkQueryAtCursor(
 
   const line = state.doc.lineAt(head);
   const before = state.doc.sliceString(line.from, head);
-  const openIndex = before.lastIndexOf("[[");
+  const openIndex = before.lastIndexOf('[[');
   if (openIndex < 0) return null;
-  if (openIndex > 0 && before[openIndex - 1] === "!") return null;
+  if (openIndex > 0 && before[openIndex - 1] === '!') return null;
 
   const query = before.slice(openIndex + 2);
   if (
-    query.includes("]]") ||
-    query.includes("|") ||
-    query.includes("#") ||
-    query.includes("[")
+    query.includes(']]') ||
+    query.includes('|') ||
+    query.includes('#') ||
+    query.includes('[')
   ) {
     return null;
   }
@@ -168,7 +169,8 @@ export function findWikilinkQueryAtCursor(
 export function getWikilinkCompletionItems(
   query: string,
   noteTitles: readonly string[],
-  limit = 6
+  limit = 6,
+  createPrefix: string = DEFAULT_EDITOR_LABELS.wikilinkCreatePrefix
 ): WikilinkCompletionItem[] {
   const trimmedQuery = query.trim();
   const needle = trimmedQuery.toLowerCase();
@@ -188,12 +190,10 @@ export function getWikilinkCompletionItems(
 
   if (
     trimmedQuery.length > 0 &&
-    !noteTitles.some(
-      (title) => normalizeWikilinkTitle(title) === needle
-    )
+    !noteTitles.some((title) => normalizeWikilinkTitle(title) === needle)
   ) {
     items.push({
-      label: `新建并链接「${trimmedQuery}」`,
+      label: formatWikilinkCreateLabel(createPrefix, trimmedQuery),
       title: trimmedQuery,
       isNew: true,
     });
@@ -215,8 +215,6 @@ function rangeIntersectsSelection(
 
 /**
  * Builds Live Preview decorations for Obsidian wikilinks in visible lines.
- * Skips code nodes, the frontmatter source block and links intersecting the
- * current selection (so raw Markdown syntax is revealed for editing).
  */
 export function buildWikilinkDecorations(
   options: WikilinkDecorationOptions
@@ -236,7 +234,11 @@ export function buildWikilinkDecorations(
       visitedLines.add(lineNumber);
 
       const line = state.doc.line(lineNumber);
-      if (frontmatter && line.from < frontmatter.to && line.to > frontmatter.from) {
+      if (
+        frontmatter &&
+        line.from < frontmatter.to &&
+        line.to > frontmatter.from
+      ) {
         continue;
       }
 
@@ -259,16 +261,16 @@ export function buildWikilinkDecorations(
 
         const exists = hasNote(match.target);
         const className = exists
-          ? "cm-lp-wikilink"
-          : "cm-lp-wikilink cm-lp-wikilink-missing";
+          ? 'cm-lp-wikilink'
+          : 'cm-lp-wikilink cm-lp-wikilink-missing';
         const mark = Decoration.mark({
           class: className,
-          attributes: { "data-wikilink": match.target },
+          attributes: { 'data-wikilink': match.target },
         });
 
         if (match.alias) {
           const raw = match.raw;
-          const pipeIndex = raw.indexOf("|");
+          const pipeIndex = raw.indexOf('|');
           const afterPipe = raw.slice(pipeIndex + 1, raw.length - 2);
           const leadingSpaces =
             afterPipe.length - afterPipe.trimStart().length;

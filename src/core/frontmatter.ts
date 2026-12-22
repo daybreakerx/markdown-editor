@@ -1,19 +1,21 @@
-import type { EditorState, Extension, Range } from "@codemirror/state";
-import { StateField } from "@codemirror/state";
+import type { EditorState, Extension, Range } from '@codemirror/state';
+import { StateField } from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
   EditorView,
   WidgetType,
-} from "@codemirror/view";
-import { parseWikilinksInLine } from "./wikilinks";
+} from '@codemirror/view';
+import { resolveEditorLabels } from './labels';
+import type { EditorLabels } from './types';
+import { parseWikilinksInLine } from './wikilinks';
 
 export type FrontmatterPropertyKind =
-  | "string"
-  | "boolean"
-  | "list"
-  | "empty"
-  | "complex";
+  | 'string'
+  | 'boolean'
+  | 'list'
+  | 'empty'
+  | 'complex';
 
 export interface FrontmatterProperty {
   key: string;
@@ -33,6 +35,11 @@ export interface ParsedFrontmatter {
   properties: FrontmatterProperty[];
 }
 
+export interface FrontmatterExtensionOptions {
+  onOpenWikilink?: (target: string) => void;
+  getLabels?: () => Required<EditorLabels>;
+}
+
 function stripYamlQuotes(raw: string): string {
   const value = raw.trim();
   if (value.length >= 2) {
@@ -44,9 +51,9 @@ function stripYamlQuotes(raw: string): string {
         return inner.replace(/''/g, "'");
       }
       return inner.replace(/\\(["\\nrt])/g, (_match, ch: string) => {
-        if (ch === "n") return "\n";
-        if (ch === "r") return "\r";
-        if (ch === "t") return "\t";
+        if (ch === 'n') return '\n';
+        if (ch === 'r') return '\r';
+        if (ch === 't') return '\t';
         return ch;
       });
     }
@@ -56,20 +63,21 @@ function stripYamlQuotes(raw: string): string {
 
 function parseInlineList(rawValue: string): string[] | null {
   const trimmed = rawValue.trim();
-  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
 
   const inner = trimmed.slice(1, -1).trim();
   if (!inner) return [];
 
   const items: string[] = [];
-  let current = "";
+  let current = '';
   let quote: '"' | "'" | null = null;
 
   for (let i = 0; i < inner.length; i += 1) {
     const ch = inner[i];
+    if (ch === undefined) continue;
     if (quote) {
-      if (ch === "\\" && quote === '"' && i + 1 < inner.length) {
-        current += ch + inner[i + 1];
+      if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
+        current += ch + (inner[i + 1] ?? '');
         i += 1;
         continue;
       }
@@ -82,10 +90,10 @@ function parseInlineList(rawValue: string): string[] | null {
       current += ch;
       continue;
     }
-    if (ch === ",") {
+    if (ch === ',') {
       const item = stripYamlQuotes(current);
       if (item) items.push(item);
-      current = "";
+      current = '';
       continue;
     }
     current += ch;
@@ -101,20 +109,20 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
   let index = 0;
 
   while (index < lines.length) {
-    const line = lines[index].replace(/\r$/, "");
+    const rawLine = lines[index] ?? '';
+    const line = rawLine.replace(/\r$/, '');
     const trimmed = line.trim();
 
-    if (!trimmed || trimmed.startsWith("#")) {
+    if (!trimmed || trimmed.startsWith('#')) {
       index += 1;
       continue;
     }
-    // Indented orphan lines or top-level list markers without a key.
     if (/^\s/.test(line) || /^\s*-/.test(trimmed)) {
       index += 1;
       continue;
     }
 
-    const colonIndex = line.indexOf(":");
+    const colonIndex = line.indexOf(':');
     if (colonIndex <= 0) {
       index += 1;
       continue;
@@ -127,21 +135,21 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
       continue;
     }
 
-    if (rawValue === "") {
+    if (rawValue === '') {
       const items: string[] = [];
       const nestedLines: string[] = [];
       let next = index + 1;
 
       while (next < lines.length) {
-        const nextLine = lines[next].replace(/\r$/, "");
+        const nextLine = (lines[next] ?? '').replace(/\r$/, '');
         const nextTrimmed = nextLine.trim();
-        if (!nextTrimmed || nextTrimmed.startsWith("#")) {
+        if (!nextTrimmed || nextTrimmed.startsWith('#')) {
           next += 1;
           continue;
         }
         const listMatch = /^\s*-(?:\s+(.*))?$/.exec(nextLine);
         if (listMatch) {
-          const item = stripYamlQuotes(listMatch[1] ?? "");
+          const item = stripYamlQuotes(listMatch[1] ?? '');
           if (item) items.push(item);
           next += 1;
           continue;
@@ -157,26 +165,26 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
       if (items.length > 0) {
         properties.push({
           key,
-          kind: "list",
-          value: items.join(", "),
+          kind: 'list',
+          value: items.join(', '),
           items,
-          rawValue: "",
+          rawValue: '',
         });
       } else if (nestedLines.length > 0) {
         properties.push({
           key,
-          kind: "complex",
-          value: nestedLines.join(" "),
+          kind: 'complex',
+          value: nestedLines.join(' '),
           items: [],
-          rawValue: nestedLines.join("\n"),
+          rawValue: nestedLines.join('\n'),
         });
       } else {
         properties.push({
           key,
-          kind: "empty",
-          value: "",
+          kind: 'empty',
+          value: '',
           items: [],
-          rawValue: "",
+          rawValue: '',
         });
       }
       index = next;
@@ -184,11 +192,11 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
     }
 
     const inlineList = parseInlineList(rawValue);
-    if (rawValue.startsWith("[") && inlineList !== null) {
+    if (rawValue.startsWith('[') && inlineList !== null) {
       properties.push({
         key,
-        kind: "list",
-        value: inlineList.join(", "),
+        kind: 'list',
+        value: inlineList.join(', '),
         items: inlineList,
         rawValue,
       });
@@ -197,16 +205,16 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
     }
 
     const isComplex =
-      rawValue.startsWith("{") ||
-      rawValue.startsWith("|") ||
-      rawValue.startsWith(">") ||
-      (rawValue.startsWith("[") && inlineList === null);
+      rawValue.startsWith('{') ||
+      rawValue.startsWith('|') ||
+      rawValue.startsWith('>') ||
+      (rawValue.startsWith('[') && inlineList === null);
 
     if (isComplex) {
       const continuation: string[] = [];
       let next = index + 1;
       while (next < lines.length) {
-        const nextLine = lines[next].replace(/\r$/, "");
+        const nextLine = (lines[next] ?? '').replace(/\r$/, '');
         if (!nextLine.trim()) {
           next += 1;
           continue;
@@ -220,8 +228,8 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
       }
       properties.push({
         key,
-        kind: "complex",
-        value: continuation.length > 0 ? continuation.join(" ") : rawValue,
+        kind: 'complex',
+        value: continuation.length > 0 ? continuation.join(' ') : rawValue,
         items: [],
         rawValue,
       });
@@ -232,7 +240,7 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
     if (/^(true|false)$/i.test(rawValue)) {
       properties.push({
         key,
-        kind: "boolean",
+        kind: 'boolean',
         value: rawValue.toLowerCase(),
         items: [],
         rawValue,
@@ -243,7 +251,7 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
 
     properties.push({
       key,
-      kind: "string",
+      kind: 'string',
       value: stripYamlQuotes(rawValue),
       items: [],
       rawValue,
@@ -260,11 +268,11 @@ function parseYamlProperties(lines: string[]): FrontmatterProperty[] {
  * standalone `---` line are recognized; anything else returns null.
  */
 export function parseFrontmatterBlock(doc: string): ParsedFrontmatter | null {
-  if (!doc.startsWith("---\n") && !doc.startsWith("---\r\n")) {
+  if (!doc.startsWith('---\n') && !doc.startsWith('---\r\n')) {
     return null;
   }
 
-  const firstNewline = doc.indexOf("\n");
+  const firstNewline = doc.indexOf('\n');
   if (firstNewline < 0) return null;
   const firstLineEnd = firstNewline + 1;
 
@@ -273,16 +281,14 @@ export function parseFrontmatterBlock(doc: string): ParsedFrontmatter | null {
   let closeLineEnd = -1;
 
   while (cursor <= doc.length) {
-    const newlineIndex = doc.indexOf("\n", cursor);
+    const newlineIndex = doc.indexOf('\n', cursor);
     const lineEnd = newlineIndex === -1 ? doc.length : newlineIndex;
     const rawLine = doc.slice(cursor, lineEnd);
-    const lineText = rawLine.endsWith("\r")
-      ? rawLine.slice(0, -1)
-      : rawLine;
+    const lineText = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
 
     if (/^---[ \t]*$/.test(lineText)) {
       closeLineStart = cursor;
-      closeLineEnd = lineEnd - (rawLine.endsWith("\r") ? 1 : 0);
+      closeLineEnd = lineEnd - (rawLine.endsWith('\r') ? 1 : 0);
       break;
     }
     if (newlineIndex === -1) break;
@@ -292,7 +298,7 @@ export function parseFrontmatterBlock(doc: string): ParsedFrontmatter | null {
   if (closeLineStart < 0) return null;
 
   const inner = doc.slice(firstLineEnd, closeLineStart);
-  const rawYaml = inner.replace(/\r?\n$/, "");
+  const rawYaml = inner.replace(/\r?\n$/, '');
   const lines = rawYaml.length > 0 ? rawYaml.split(/\r?\n/) : [];
   const properties = parseYamlProperties(lines);
 
@@ -333,17 +339,17 @@ function appendValueWithWikilinks(
         document.createTextNode(text.slice(cursor, match.from))
       );
     }
-    const link = document.createElement("span");
-    link.className = "cm-lp-frontmatter-wikilink";
-    link.setAttribute("role", "button");
-    link.setAttribute("tabindex", "0");
-    link.setAttribute("data-frontmatter-wikilink", match.target);
+    const link = document.createElement('span');
+    link.className = 'cm-lp-frontmatter-wikilink';
+    link.setAttribute('role', 'button');
+    link.setAttribute('tabindex', '0');
+    link.setAttribute('data-frontmatter-wikilink', match.target);
     link.textContent = match.displayText;
-    link.addEventListener("mousedown", (event) => {
+    link.addEventListener('mousedown', (event) => {
       event.preventDefault();
       event.stopPropagation();
     });
-    link.addEventListener("click", (event) => {
+    link.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       onOpenWikilink?.(match.target);
@@ -363,56 +369,56 @@ function renderPropertyValue(
   onOpenWikilink?: (target: string) => void
 ): void {
   switch (property.kind) {
-    case "list": {
+    case 'list': {
       if (property.items.length === 0) {
-        const empty = document.createElement("span");
-        empty.className = "cm-lp-frontmatter-muted";
-        empty.textContent = "—";
+        const empty = document.createElement('span');
+        empty.className = 'cm-lp-frontmatter-muted';
+        empty.textContent = '—';
         container.appendChild(empty);
         return;
       }
       for (const item of property.items) {
-        const pill = document.createElement("span");
-        pill.className = "cm-lp-frontmatter-pill";
+        const pill = document.createElement('span');
+        pill.className = 'cm-lp-frontmatter-pill';
         pill.textContent = item;
         container.appendChild(pill);
       }
       return;
     }
-    case "boolean": {
-      const isTrue = property.value === "true";
-      const badge = document.createElement("span");
-      badge.className = "cm-lp-frontmatter-bool";
-      badge.dataset.value = isTrue ? "true" : "false";
-      const box = document.createElement("span");
-      box.className = "cm-lp-frontmatter-bool-box";
-      box.textContent = isTrue ? "✓" : "";
-      const label = document.createElement("span");
-      label.className = "cm-lp-frontmatter-bool-text";
-      label.textContent = isTrue ? "true" : "false";
+    case 'boolean': {
+      const isTrue = property.value === 'true';
+      const badge = document.createElement('span');
+      badge.className = 'cm-lp-frontmatter-bool';
+      badge.dataset.value = isTrue ? 'true' : 'false';
+      const box = document.createElement('span');
+      box.className = 'cm-lp-frontmatter-bool-box';
+      box.textContent = isTrue ? '✓' : '';
+      const label = document.createElement('span');
+      label.className = 'cm-lp-frontmatter-bool-text';
+      label.textContent = isTrue ? 'true' : 'false';
       badge.append(box, label);
       container.appendChild(badge);
       return;
     }
-    case "empty": {
-      const empty = document.createElement("span");
-      empty.className = "cm-lp-frontmatter-muted";
-      empty.textContent = "—";
+    case 'empty': {
+      const empty = document.createElement('span');
+      empty.className = 'cm-lp-frontmatter-muted';
+      empty.textContent = '—';
       container.appendChild(empty);
       return;
     }
-    case "complex": {
-      const complex = document.createElement("span");
-      complex.className = "cm-lp-frontmatter-complex";
-      complex.textContent = property.value || "…";
+    case 'complex': {
+      const complex = document.createElement('span');
+      complex.className = 'cm-lp-frontmatter-complex';
+      complex.textContent = property.value || '…';
       container.appendChild(complex);
       return;
     }
     default: {
       if (!property.value) {
-        const empty = document.createElement("span");
-        empty.className = "cm-lp-frontmatter-muted";
-        empty.textContent = "—";
+        const empty = document.createElement('span');
+        empty.className = 'cm-lp-frontmatter-muted';
+        empty.textContent = '—';
         container.appendChild(empty);
         return;
       }
@@ -425,6 +431,9 @@ class FrontmatterCardWidget extends WidgetType {
   constructor(
     private readonly properties: FrontmatterProperty[],
     private readonly editPos: number,
+    private readonly readOnly: boolean,
+    private readonly titleLabel: string,
+    private readonly editHintLabel: string,
     private readonly onOpenWikilink?: (target: string) => void
   ) {
     super();
@@ -433,53 +442,57 @@ class FrontmatterCardWidget extends WidgetType {
   eq(other: FrontmatterCardWidget): boolean {
     return (
       other.editPos === this.editPos &&
+      other.readOnly === this.readOnly &&
+      other.titleLabel === this.titleLabel &&
+      other.editHintLabel === this.editHintLabel &&
       other.onOpenWikilink === this.onOpenWikilink &&
       JSON.stringify(other.properties) === JSON.stringify(this.properties)
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
-    // Wrap the card in a margin-free shell; CodeMirror measures block widget heights via
-    // getBoundingClientRect(), which excludes margins, so spacing must use padding here.
-    const shell = document.createElement("div");
-    shell.className = "cm-lp-frontmatter-shell";
+    const shell = document.createElement('div');
+    shell.className = 'cm-lp-frontmatter-shell';
 
-    const card = document.createElement("div");
-    card.className = "cm-lp-frontmatter-card";
-    card.setAttribute("aria-label", "Frontmatter 属性");
+    const card = document.createElement('div');
+    card.className = `cm-lp-frontmatter-card${this.readOnly ? ' is-readonly' : ''}`;
+    card.setAttribute('aria-label', this.titleLabel);
 
-    const head = document.createElement("div");
-    head.className = "cm-lp-frontmatter-head";
+    const head = document.createElement('div');
+    head.className = 'cm-lp-frontmatter-head';
 
-    const title = document.createElement("span");
-    title.className = "cm-lp-frontmatter-title";
-    title.textContent = "属性";
+    const title = document.createElement('span');
+    title.className = 'cm-lp-frontmatter-title';
+    title.textContent = this.titleLabel;
+    head.appendChild(title);
 
-    const hint = document.createElement("span");
-    hint.className = "cm-lp-frontmatter-hint";
-    hint.textContent = "点击编辑";
+    if (!this.readOnly) {
+      const hint = document.createElement('span');
+      hint.className = 'cm-lp-frontmatter-hint';
+      hint.textContent = this.editHintLabel;
+      head.appendChild(hint);
+    }
 
-    head.append(title, hint);
     card.appendChild(head);
 
     if (this.properties.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "cm-lp-frontmatter-empty";
-      empty.textContent = "暂无属性，点击编辑";
+      const empty = document.createElement('div');
+      empty.className = 'cm-lp-frontmatter-empty';
+      empty.textContent = this.readOnly ? '—' : this.editHintLabel;
       card.appendChild(empty);
     } else {
-      const rows = document.createElement("div");
-      rows.className = "cm-lp-frontmatter-rows";
+      const rows = document.createElement('div');
+      rows.className = 'cm-lp-frontmatter-rows';
       for (const property of this.properties) {
-        const row = document.createElement("div");
-        row.className = "cm-lp-frontmatter-row";
+        const row = document.createElement('div');
+        row.className = 'cm-lp-frontmatter-row';
 
-        const key = document.createElement("span");
-        key.className = "cm-lp-frontmatter-key";
+        const key = document.createElement('span');
+        key.className = 'cm-lp-frontmatter-key';
         key.textContent = property.key;
 
-        const value = document.createElement("span");
-        value.className = "cm-lp-frontmatter-value";
+        const value = document.createElement('span');
+        value.className = 'cm-lp-frontmatter-value';
         renderPropertyValue(value, property, this.onOpenWikilink);
 
         row.append(key, value);
@@ -488,21 +501,24 @@ class FrontmatterCardWidget extends WidgetType {
       card.appendChild(rows);
     }
 
-    card.addEventListener("mousedown", (event) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("[data-frontmatter-wikilink]")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const anchor = Math.max(
-        0,
-        Math.min(this.editPos, view.state.doc.length)
-      );
-      view.dispatch({
-        selection: { anchor },
-        scrollIntoView: true,
+    if (!this.readOnly) {
+      card.addEventListener('mousedown', (event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('[data-frontmatter-wikilink]')) return;
+        if (view.state.readOnly) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const anchor = Math.max(
+          0,
+          Math.min(this.editPos, view.state.doc.length)
+        );
+        view.dispatch({
+          selection: { anchor },
+          scrollIntoView: true,
+        });
+        view.focus();
       });
-      view.focus();
-    });
+    }
 
     shell.appendChild(card);
     return shell;
@@ -515,16 +531,20 @@ class FrontmatterCardWidget extends WidgetType {
 
 function buildFrontmatterDecorations(
   state: EditorState,
-  onOpenWikilink?: (target: string) => void
+  options: FrontmatterExtensionOptions
 ): DecorationSet {
   const frontmatter = parseFrontmatterBlock(state.doc.toString());
   if (!frontmatter) return Decoration.none;
 
+  const labels = options.getLabels ? options.getLabels() : resolveEditorLabels();
   const decos: Range<Decoration>[] = [];
   const endPos = Math.min(frontmatter.to, state.doc.length);
   const closingLine = state.doc.lineAt(endPos);
 
-  if (selectionTouchesRange(state, frontmatter.from, closingLine.to)) {
+  if (
+    !state.readOnly &&
+    selectionTouchesRange(state, frontmatter.from, closingLine.to)
+  ) {
     const startLine = state.doc.lineAt(frontmatter.from).number;
     const endLine = closingLine.number;
 
@@ -532,17 +552,17 @@ function buildFrontmatterDecorations(
       const line = state.doc.line(lineNumber);
       const isDelimiter = lineNumber === startLine || lineNumber === endLine;
       const lineClass = isDelimiter
-        ? "cm-lp-frontmatter-raw-line cm-lp-frontmatter-delim"
-        : "cm-lp-frontmatter-raw-line";
+        ? 'cm-lp-frontmatter-raw-line cm-lp-frontmatter-delim'
+        : 'cm-lp-frontmatter-raw-line';
       decos.push(Decoration.line({ class: lineClass }).range(line.from));
 
       if (!isDelimiter && !/^\s*-/.test(line.text)) {
         const keyMatch = /^([^:#\s][^:]*?)(\s*:)/.exec(line.text);
-        if (keyMatch) {
-          const keyText = keyMatch[1].replace(/\s+$/, "");
+        if (keyMatch?.[1]) {
+          const keyText = keyMatch[1].replace(/\s+$/, '');
           if (keyText) {
             decos.push(
-              Decoration.mark({ class: "cm-lp-frontmatter-key-source" }).range(
+              Decoration.mark({ class: 'cm-lp-frontmatter-key-source' }).range(
                 line.from,
                 line.from + keyText.length
               )
@@ -559,7 +579,10 @@ function buildFrontmatterDecorations(
         widget: new FrontmatterCardWidget(
           frontmatter.properties,
           editPos,
-          onOpenWikilink
+          state.readOnly,
+          labels.frontmatterTitle,
+          labels.frontmatterEditHint,
+          options.onOpenWikilink
         ),
       }).range(frontmatter.from, closingLine.to)
     );
@@ -570,19 +593,25 @@ function buildFrontmatterDecorations(
 
 /**
  * CodeMirror 6 extension that renders a YAML Frontmatter block as an
- * Obsidian-style properties card (block widget provided by a StateField, as
- * required by CodeMirror for multi-line block replacements) and reveals raw
- * YAML source with soft editing highlights whenever the selection enters it.
+ * Obsidian-style properties card (block widget provided by a StateField)
+ * and reveals raw YAML source when editable and selected.
  */
 export function createFrontmatterExtension(
-  onOpenWikilink?: (target: string) => void
+  optionsOrCallback?:
+    | ((target: string) => void)
+    | FrontmatterExtensionOptions
 ): Extension {
+  const options: FrontmatterExtensionOptions =
+    typeof optionsOrCallback === 'function'
+      ? { onOpenWikilink: optionsOrCallback }
+      : (optionsOrCallback ?? {});
+
   return StateField.define<DecorationSet>({
     create(state) {
-      return buildFrontmatterDecorations(state, onOpenWikilink);
+      return buildFrontmatterDecorations(state, options);
     },
     update(_decorations, transaction) {
-      return buildFrontmatterDecorations(transaction.state, onOpenWikilink);
+      return buildFrontmatterDecorations(transaction.state, options);
     },
     provide: (field) => EditorView.decorations.from(field),
   });

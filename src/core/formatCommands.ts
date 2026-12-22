@@ -3,8 +3,8 @@ import {
   type ChangeSpec,
   type Extension,
   type SelectionRange,
-} from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+} from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
 
 const URL_RE = /^https?:\/\/[^\s]+$/i;
 
@@ -13,14 +13,13 @@ function isExactSingleAsteriskBoundary(
   from: number,
   to: number
 ): boolean {
-  const hasBefore = from >= 1 && docText[from - 1] === "*";
-  const hasAfter = to < docText.length && docText[to] === "*";
+  const hasBefore = from >= 1 && docText[from - 1] === '*';
+  const hasAfter = to < docText.length && docText[to] === '*';
   if (!hasBefore || !hasAfter) return false;
-  // Avoid mistaking `**bold**` for `*italic*`, while allowing `***bold italic***`.
-  const doubleBefore = from >= 2 && docText[from - 2] === "*";
-  const tripleBefore = from >= 3 && docText[from - 3] === "*";
-  const doubleAfter = to + 1 < docText.length && docText[to + 1] === "*";
-  const tripleAfter = to + 2 < docText.length && docText[to + 2] === "*";
+  const doubleBefore = from >= 2 && docText[from - 2] === '*';
+  const tripleBefore = from >= 3 && docText[from - 3] === '*';
+  const doubleAfter = to + 1 < docText.length && docText[to + 1] === '*';
+  const tripleAfter = to + 2 < docText.length && docText[to + 2] === '*';
   if (doubleBefore && !tripleBefore && doubleAfter && !tripleAfter) {
     return false;
   }
@@ -41,7 +40,7 @@ function hasOuterMarker(
   ) {
     return false;
   }
-  if (marker === "*") {
+  if (marker === '*') {
     return isExactSingleAsteriskBoundary(docText, from, to);
   }
   return true;
@@ -53,12 +52,11 @@ function hasInnerMarker(selected: string, marker: string): boolean {
   if (!selected.startsWith(marker) || !selected.endsWith(marker)) return false;
   const inner = selected.slice(len, selected.length - len);
   if (inner.includes(marker)) return false;
-  if (marker === "*") {
-    // Do not strip `**foo**` when toggling `*` (italic); `***foo***` is valid.
-    const startsDouble = selected.startsWith("**");
-    const endsDouble = selected.endsWith("**");
-    const startsTriple = selected.startsWith("***");
-    const endsTriple = selected.endsWith("***");
+  if (marker === '*') {
+    const startsDouble = selected.startsWith('**');
+    const endsDouble = selected.endsWith('**');
+    const startsTriple = selected.startsWith('***');
+    const endsTriple = selected.endsWith('***');
     if (startsDouble && endsDouble && !(startsTriple && endsTriple)) {
       return false;
     }
@@ -68,34 +66,29 @@ function hasInnerMarker(selected: string, marker: string): boolean {
 
 /**
  * Toggles an inline Markdown wrapper (`**`, `*`, `~~`, `==`, `` ` ``) across
- * all active selection ranges:
- * - If the range (or its immediate surrounding text) is already wrapped with
- *   `marker`, strips the wrapper.
- * - If the range is empty and not wrapped, inserts `marker + marker` and places
- *   the caret in the middle.
- * - Otherwise wraps the selected text with `marker`.
+ * all active selection ranges. No-op when `view.state.readOnly` is true.
  */
 export function toggleInlineWrap(view: EditorView, marker: string): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
+
   const docText = state.doc.toString();
   const len = marker.length;
 
   const transaction = state.changeByRange((range: SelectionRange) => {
     const { from, to, empty } = range;
 
-    // 1. Empty caret sitting right inside an empty pair `**|**` -> remove both markers.
     if (empty && hasOuterMarker(docText, from, to, marker)) {
       return {
-        changes: { from: from - len, to: to + len, insert: "" },
+        changes: { from: from - len, to: to + len, insert: '' },
         range: EditorSelection.cursor(from - len),
       };
     }
 
-    // 2. Non-empty selection already surrounded outside by `marker` -> unwrap outside.
     if (!empty && hasOuterMarker(docText, from, to, marker)) {
       const changes: ChangeSpec[] = [
-        { from: from - len, to: from, insert: "" },
-        { from: to, to: to + len, insert: "" },
+        { from: from - len, to: from, insert: '' },
+        { from: to, to: to + len, insert: '' },
       ];
       return {
         changes,
@@ -103,7 +96,6 @@ export function toggleInlineWrap(view: EditorView, marker: string): boolean {
       };
     }
 
-    // 3. Non-empty selection includes `marker` at both ends -> unwrap inside.
     if (!empty) {
       const selected = docText.slice(from, to);
       if (hasInnerMarker(selected, marker)) {
@@ -120,7 +112,6 @@ export function toggleInlineWrap(view: EditorView, marker: string): boolean {
       };
     }
 
-    // 4. Empty selection -> insert paired markers with caret in the middle.
     return {
       changes: { from, to, insert: `${marker}${marker}` },
       range: EditorSelection.cursor(from + len),
@@ -130,27 +121,27 @@ export function toggleInlineWrap(view: EditorView, marker: string): boolean {
   view.dispatch(
     state.update(transaction, {
       scrollIntoView: true,
-      userEvent: "input.format",
+      userEvent: 'input.format',
     })
   );
   return true;
 }
 
 /**
- * Inserts or wraps a Markdown link (`[label](url)`):
- * - Selected HTTP(S) URL -> `[](selectedUrl)` with caret inside `[]`
- * - Selected plain text -> `[selected](url)` with `url` selected for quick typing
- * - Empty selection -> `[](url)` with caret inside `[]`
+ * Inserts or wraps a Markdown link (`[label](url)`).
+ * No-op when `view.state.readOnly` is true.
  */
 export function insertMarkdownLink(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
+
   const docText = state.doc.toString();
 
   const transaction = state.changeByRange((range: SelectionRange) => {
     const { from, to, empty } = range;
     if (empty) {
       return {
-        changes: { from, to, insert: "[](url)" },
+        changes: { from, to, insert: '[](url)' },
         range: EditorSelection.cursor(from + 1),
       };
     }
@@ -175,7 +166,7 @@ export function insertMarkdownLink(view: EditorView): boolean {
   view.dispatch(
     state.update(transaction, {
       scrollIntoView: true,
-      userEvent: "input.format",
+      userEvent: 'input.format',
     })
   );
   return true;
@@ -184,27 +175,27 @@ export function insertMarkdownLink(view: EditorView): boolean {
 export function createFormatCommandsExtension(): Extension {
   return keymap.of([
     {
-      key: "Mod-b",
-      run: (view) => toggleInlineWrap(view, "**"),
+      key: 'Mod-b',
+      run: (view) => toggleInlineWrap(view, '**'),
     },
     {
-      key: "Mod-i",
-      run: (view) => toggleInlineWrap(view, "*"),
+      key: 'Mod-i',
+      run: (view) => toggleInlineWrap(view, '*'),
     },
     {
-      key: "Mod-Shift-x",
-      run: (view) => toggleInlineWrap(view, "~~"),
+      key: 'Mod-Shift-x',
+      run: (view) => toggleInlineWrap(view, '~~'),
     },
     {
-      key: "Mod-Shift-h",
-      run: (view) => toggleInlineWrap(view, "=="),
+      key: 'Mod-Shift-h',
+      run: (view) => toggleInlineWrap(view, '=='),
     },
     {
-      key: "Mod-e",
-      run: (view) => toggleInlineWrap(view, "`"),
+      key: 'Mod-e',
+      run: (view) => toggleInlineWrap(view, '`'),
     },
     {
-      key: "Mod-k",
+      key: 'Mod-k',
       run: insertMarkdownLink,
     },
   ]);
