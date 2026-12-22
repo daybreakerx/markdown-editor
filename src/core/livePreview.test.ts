@@ -1,5 +1,7 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { GFM } from '@lezer/markdown';
 import { describe, expect, it } from 'vitest';
 import { parseFrontmatterBlock } from './frontmatter';
 import {
@@ -9,6 +11,7 @@ import {
   parseImagesInLine,
 } from './images';
 import {
+  createLivePreviewExtension,
   isSafeHttpUrl,
   parseHighlightsInLine,
   selectionIntersects,
@@ -435,5 +438,52 @@ describe('parseHighlightsInLine', () => {
 
   it('ignores trailing triple equals when looking for closing highlight delimiter', () => {
     expect(parseHighlightsInLine('==a===', 0)).toEqual([]);
+  });
+});
+
+describe('unordered list bullet rendering', () => {
+  const createView = (doc: string, anchor: number) => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        selection: { anchor },
+        extensions: [
+          markdown({ base: markdownLanguage, extensions: [GFM] }),
+          createLivePreviewExtension({}),
+        ],
+      }),
+    });
+    return { view, parent };
+  };
+
+  it('renders -, *, and + bullet list markers as solid dots when cursor is outside the marker', () => {
+    const doc = '- item one\n* item two\n+ item three\n1. ordered\n- [ ] task item';
+    const { view, parent } = createView(doc, doc.length);
+    try {
+      const bullets = view.dom.querySelectorAll('.cm-lp-bullet');
+      const checkboxes = view.dom.querySelectorAll('.cm-lp-checkbox');
+      expect(bullets).toHaveLength(3);
+      expect(checkboxes).toHaveLength(1);
+      expect(view.dom.textContent).toContain('1. ordered');
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
+
+  it('reveals raw markdown bullet marker when cursor touches the marker', () => {
+    const doc = '- item one\n- item two';
+    const { view, parent } = createView(doc, 0);
+    try {
+      const bullets = view.dom.querySelectorAll('.cm-lp-bullet');
+      expect(bullets).toHaveLength(1);
+      expect(view.dom.textContent).toContain('- item one');
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
   });
 });

@@ -179,6 +179,17 @@
   cursor: pointer;
 }
 
+/* Unordered list bullets (`- `, `* `, `+ `) */
+.dme-editor .cm-lp-bullet {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background-color: var(--dme-text);
+  vertical-align: middle;
+  margin: 0 2px 2px 4px;
+}
+
 /* Task checkboxes */
 .dme-editor .cm-lp-checkbox,
 .dme-reading .dme-checkbox {
@@ -914,6 +925,14 @@
 .dme-reading .dme-list {
   margin: 0.55em 0;
   padding-left: 1.4em;
+}
+
+.dme-reading ul.dme-list {
+  list-style-type: disc;
+}
+
+.dme-reading ol.dme-list {
+  list-style-type: decimal;
 }
 
 .dme-reading .dme-task-list {

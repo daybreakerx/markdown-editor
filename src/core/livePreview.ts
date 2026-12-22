@@ -81,6 +81,19 @@ export function isSafeHttpUrl(url: string): boolean {
   return /^https?:\/\/[^\s]+$/i.test(trimmed);
 }
 
+class BulletWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-lp-bullet';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+}
+
 class CheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
@@ -582,6 +595,29 @@ function buildDecorations(
                 ),
               }).range(replaceFrom, node.to)
             );
+          }
+          return;
+        }
+
+        // 1.5 Unordered list bullets (`- `, `* `, `+ `) -> solid dot (excluding task checkboxes)
+        if (name === 'ListMark') {
+          const listItem = node.node.parent;
+          const listParent = listItem?.parent;
+          if (
+            listItem?.name === 'ListItem' &&
+            listParent?.name === 'BulletList' &&
+            !listItem.getChild('Task')
+          ) {
+            const markerText = state.sliceDoc(node.from, node.to);
+            if (markerText === '-' || markerText === '*' || markerText === '+') {
+              if (!selectionIntersects(state, node.from, node.to)) {
+                decos.push(
+                  Decoration.replace({
+                    widget: new BulletWidget(),
+                  }).range(node.from, node.to)
+                );
+              }
+            }
           }
           return;
         }
