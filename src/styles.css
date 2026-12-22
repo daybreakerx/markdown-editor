@@ -1,0 +1,11 @@
+/* Default theme variables for @daybreakerx/markdown-editor */
+.dme-root {
+  --dme-bg: #fcf6ce;
+  --dme-text: #23201a;
+  --dme-muted: #7a725a;
+  --dme-accent: #e8844e;
+  --dme-border: #e7ddb0;
+  --dme-code-bg: rgba(0, 0, 0, 0.08);
+  --dme-quote-border: rgba(0, 0, 0, 0.22);
+  --dme-highlight-bg: rgba(250, 204, 21, 0.35);
+}
