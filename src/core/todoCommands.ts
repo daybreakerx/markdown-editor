@@ -1,9 +1,11 @@
+import { markdownLanguage } from '@codemirror/lang-markdown';
 import {
   EditorState,
   type ChangeSpec,
   type Extension,
-} from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+} from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
+import { parseFrontmatterBlock } from './frontmatter';
 
 const TASK_LINE_RE = /^(\s*)([-*+])\s+\[([ xX])\]([ \t]?)(.*)$/;
 const BULLET_LINE_RE = /^(\s*)([-*+])\s+(.*)$/;
@@ -16,7 +18,7 @@ interface ParsedLine {
   from: number;
   to: number;
   text: string;
-  kind: "task-unchecked" | "task-checked" | "bullet" | "ordered" | "plain";
+  kind: 'task-unchecked' | 'task-checked' | 'bullet' | 'ordered' | 'plain';
   indent: string;
   prefixLen: number;
 }
@@ -29,13 +31,16 @@ function parseLine(
 ): ParsedLine {
   const taskMatch = TASK_LINE_RE.exec(text);
   if (taskMatch) {
-    const [, indent, marker, mark, spaceAfter] = taskMatch;
+    const indent = taskMatch[1] ?? '';
+    const marker = taskMatch[2] ?? '-';
+    const mark = taskMatch[3] ?? ' ';
+    const spaceAfter = taskMatch[4] ?? '';
     return {
       lineNumber,
       from,
       to,
       text,
-      kind: mark.toLowerCase() === "x" ? "task-checked" : "task-unchecked",
+      kind: mark.toLowerCase() === 'x' ? 'task-checked' : 'task-unchecked',
       indent,
       prefixLen: indent.length + marker.length + 1 + 3 + spaceAfter.length,
     };
@@ -43,13 +48,14 @@ function parseLine(
 
   const bulletMatch = BULLET_LINE_RE.exec(text);
   if (bulletMatch) {
-    const [, indent, , body] = bulletMatch;
+    const indent = bulletMatch[1] ?? '';
+    const body = bulletMatch[3] ?? '';
     return {
       lineNumber,
       from,
       to,
       text,
-      kind: "bullet",
+      kind: 'bullet',
       indent,
       prefixLen: text.length - body.length,
     };
@@ -57,38 +63,84 @@ function parseLine(
 
   const orderedMatch = ORDERED_LINE_RE.exec(text);
   if (orderedMatch) {
-    const [, indent, , body] = orderedMatch;
+    const indent = orderedMatch[1] ?? '';
+    const body = orderedMatch[3] ?? '';
     return {
       lineNumber,
       from,
       to,
       text,
-      kind: "ordered",
+      kind: 'ordered',
       indent,
       prefixLen: text.length - body.length,
     };
   }
 
   const indentMatch = /^(\s*)/.exec(text);
-  const indent = indentMatch ? indentMatch[1] : "";
+  const indent = indentMatch?.[1] ?? '';
   return {
     lineNumber,
     from,
     to,
     text,
-    kind: "plain",
+    kind: 'plain',
     indent,
     prefixLen: indent.length,
   };
 }
 
 /**
- * Toggles Markdown task list status on the active line(s) covered by the selection:
- * - Plain / bullet / ordered / empty lines -> `- [ ] ...`
- * - If all selected lines are tasks: checks all if any is unchecked, otherwise unchecks all.
+ * Toggles the N-th (0-indexed) GFM task checkbox in a Markdown string.
+ * Skips YAML frontmatter and code blocks by parsing with `markdownLanguage.parser`.
+ */
+export function toggleTaskAtIndex(
+  doc: string,
+  taskIndex: number,
+  nextChecked: boolean
+): string {
+  if (taskIndex < 0) return doc;
+  const normalized = doc.replace(/\r\n?/g, '\n');
+  const frontmatter = parseFrontmatterBlock(normalized);
+  const bodyOffset = frontmatter
+    ? frontmatter.to + (normalized[frontmatter.to] === '\n' ? 1 : 0)
+    : 0;
+  const body = normalized.slice(bodyOffset);
+
+  const tree = markdownLanguage.parser.parse(body);
+  let currentIndex = 0;
+  let targetRange: { from: number; to: number } | null = null;
+
+  tree.iterate({
+    enter(node) {
+      if (targetRange) return false;
+      if (node.name === 'TaskMarker') {
+        if (currentIndex === taskIndex) {
+          targetRange = {
+            from: bodyOffset + node.from,
+            to: bodyOffset + node.to,
+          };
+          return false;
+        }
+        currentIndex += 1;
+      }
+      return undefined;
+    },
+  });
+
+  if (!targetRange) return doc;
+  const range = targetRange as { from: number; to: number };
+  const replacement = nextChecked ? '[x]' : '[ ]';
+  return normalized.slice(0, range.from) + replacement + normalized.slice(range.to);
+}
+
+/**
+ * Toggles Markdown task list status on the active line(s) covered by the selection.
+ * No-op when `view.state.readOnly` is true.
  */
 export function toggleTodoOnSelection(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
+
   const { doc, selection } = state;
 
   const lineNumbers = new Set<number>();
@@ -114,20 +166,20 @@ export function toggleTodoOnSelection(view: EditorView): boolean {
   if (parsedLines.length === 0) return false;
 
   const allTasks = parsedLines.every(
-    (item) => item.kind === "task-unchecked" || item.kind === "task-checked"
+    (item) => item.kind === 'task-unchecked' || item.kind === 'task-checked'
   );
   const anyUnchecked = parsedLines.some(
-    (item) => item.kind === "task-unchecked"
+    (item) => item.kind === 'task-unchecked'
   );
 
   const changes: ChangeSpec[] = [];
 
   for (const item of parsedLines) {
     if (allTasks) {
-      const targetMark = anyUnchecked ? "x" : " ";
-      const currentMark = item.kind === "task-checked" ? "x" : " ";
+      const targetMark = anyUnchecked ? 'x' : ' ';
+      const currentMark = item.kind === 'task-checked' ? 'x' : ' ';
       if (targetMark === currentMark) continue;
-      const bracketIndex = item.text.indexOf("[");
+      const bracketIndex = item.text.indexOf('[');
       if (bracketIndex >= 0) {
         changes.push({
           from: item.from + bracketIndex + 1,
@@ -135,11 +187,14 @@ export function toggleTodoOnSelection(view: EditorView): boolean {
           insert: targetMark,
         });
       }
-    } else if (item.kind !== "task-unchecked" && item.kind !== "task-checked") {
+    } else if (
+      item.kind !== 'task-unchecked' &&
+      item.kind !== 'task-checked'
+    ) {
       changes.push({
         from: item.from + item.indent.length,
         to: item.from + item.prefixLen,
-        insert: "- [ ] ",
+        insert: '- [ ] ',
       });
     }
   }
@@ -164,6 +219,8 @@ export function toggleTodoOnSelection(view: EditorView): boolean {
  */
 export function handleTodoEnter(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
+
   const { selection, doc } = state;
   if (selection.ranges.length !== 1 || !selection.main.empty) return false;
 
@@ -172,7 +229,10 @@ export function handleTodoEnter(view: EditorView): boolean {
   const match = TASK_LINE_RE.exec(line.text);
   if (!match) return false;
 
-  const [, indent, marker, , spaceAfter, body] = match;
+  const indent = match[1] ?? '';
+  const marker = match[2] ?? '-';
+  const spaceAfter = match[4] ?? '';
+  const body = match[5] ?? '';
   const prefixLength =
     indent.length + marker.length + 1 + 3 + spaceAfter.length;
   const prefixEnd = line.from + prefixLength;
@@ -181,7 +241,7 @@ export function handleTodoEnter(view: EditorView): boolean {
 
   if (body.trim().length === 0) {
     view.dispatch({
-      changes: { from: line.from, to: line.to, insert: "" },
+      changes: { from: line.from, to: line.to, insert: '' },
       selection: { anchor: line.from },
       scrollIntoView: true,
     });
@@ -202,6 +262,8 @@ export function handleTodoEnter(view: EditorView): boolean {
  */
 export function handleTodoBackspace(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
+
   const { selection, doc } = state;
   if (selection.ranges.length !== 1 || !selection.main.empty) return false;
 
@@ -212,11 +274,11 @@ export function handleTodoBackspace(view: EditorView): boolean {
   const match = TASK_LINE_RE.exec(line.text);
   if (!match) return false;
 
-  const [, , , , , body] = match;
+  const body = match[5] ?? '';
   if (body.length > 0) return false;
 
   view.dispatch({
-    changes: { from: line.from, to: line.to, insert: "" },
+    changes: { from: line.from, to: line.to, insert: '' },
     selection: { anchor: line.from },
     scrollIntoView: true,
   });
@@ -238,21 +300,17 @@ export function findTodoShorthandReplacement(
   const match = TODO_SHORTHAND_RE.exec(beforeCursor);
   if (!match) return null;
 
-  const indent = match[1];
+  const indent = match[1] ?? '';
   return {
     from: line.from + indent.length,
     to: head,
-    insert: "- [ ] ",
+    insert: '- [ ] ',
   };
 }
 
-/**
- * Automatically converts leading `[] `, `[ ] `, `【】 `, or `【 】 ` into `- [ ] `.
- * Uses both `inputHandler` (for direct typing in WebView2/browsers) and
- * `transactionFilter` (for IME composition commits).
- */
 function createTodoShorthandExtension(): Extension {
   const inputHandler = EditorView.inputHandler.of((view, from, to, text) => {
+    if (view.state.readOnly) return false;
     if (from !== to) return false;
     if (!/^[ \u00A0\u3000]$/.test(text) && !/[ \u00A0\u3000]$/.test(text)) {
       return false;
@@ -263,32 +321,30 @@ function createTodoShorthandExtension(): Extension {
     const match = TODO_SHORTHAND_RE.exec(simulatedBeforeCursor);
     if (!match) return false;
 
-    const indent = match[1];
+    const indent = match[1] ?? '';
     const replaceFrom = line.from + indent.length;
-    const insert = "- [ ] ";
+    const insert = '- [ ] ';
     view.dispatch({
       changes: { from: replaceFrom, to, insert },
       selection: { anchor: replaceFrom + insert.length },
       scrollIntoView: true,
-      userEvent: "input.type",
+      userEvent: 'input.type',
     });
     return true;
   });
 
   const imeFallbackFilter = EditorState.transactionFilter.of((tr) => {
-    if (!tr.docChanged) return tr;
+    if (tr.startState.readOnly || !tr.docChanged) return tr;
     if (
-      tr.isUserEvent("undo") ||
-      tr.isUserEvent("redo") ||
-      tr.isUserEvent("sync")
+      tr.isUserEvent('undo') ||
+      tr.isUserEvent('redo') ||
+      tr.isUserEvent('sync')
     ) {
       return tr;
     }
 
-    // Require an explicit user input event, or a tiny single-change insertion
-    // ending with a space (covers WebView2 IME commits without userEvent).
     let singleSmallSpaceInsert = false;
-    if (!tr.isUserEvent("input")) {
+    if (!tr.isUserEvent('input')) {
       let changeCount = 0;
       let valid = true;
       tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
@@ -328,15 +384,15 @@ export function createTodoExtension(): Extension {
   return [
     keymap.of([
       {
-        key: "Mod-l",
+        key: 'Mod-l',
         run: toggleTodoOnSelection,
       },
       {
-        key: "Enter",
+        key: 'Enter',
         run: handleTodoEnter,
       },
       {
-        key: "Backspace",
+        key: 'Backspace',
         run: handleTodoBackspace,
       },
     ]),
