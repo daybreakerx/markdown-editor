@@ -851,6 +851,18 @@
   transform: translateX(-50%);
 }
 
+.dme-editor .cm-heading-fold-placeholder[data-tooltip-align="start"]::after {
+  left: 0;
+  right: auto;
+  transform: none;
+}
+
+.dme-editor .cm-heading-fold-placeholder[data-tooltip-align="end"]::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
 .dme-editor .cm-heading-fold-toggle[data-tooltip]:hover::after,
 .dme-editor .cm-heading-fold-toggle[data-tooltip]:focus-visible::after,
 .dme-editor .cm-heading-fold-placeholder[data-tooltip]:hover::after,

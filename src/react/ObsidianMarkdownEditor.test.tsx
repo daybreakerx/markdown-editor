@@ -297,6 +297,12 @@ describe('ObsidianMarkdownEditor', () => {
 
     fireEvent.mouseDown(toggle!, { button: 0 });
 
+    const foldedToggle = container.querySelector('.cm-heading-fold-toggle');
+    expect(foldedToggle).not.toBeNull();
+    expect(foldedToggle?.getAttribute('aria-label')).toBe('Expand heading');
+    expect(foldedToggle?.getAttribute('data-tooltip')).toBe('Expand heading');
+    expect(foldedToggle?.getAttribute('title')).toBeNull();
+
     const placeholder = container.querySelector('.cm-heading-fold-placeholder');
     expect(placeholder).not.toBeNull();
     expect(placeholder?.getAttribute('aria-label')).toBe('Expand heading');
