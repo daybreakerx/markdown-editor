@@ -276,4 +276,31 @@ describe('ObsidianMarkdownEditor', () => {
     fireEvent.load(img);
     expect(requestMeasureSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('uses data-tooltip instead of native title on heading fold controls', () => {
+    const md = ['# Section', 'Body line'].join('\n');
+    const { container } = render(
+      <ObsidianMarkdownEditor
+        value={md}
+        labels={{
+          foldHeadingAria: 'Collapse heading',
+          unfoldHeadingAria: 'Expand heading',
+        }}
+      />
+    );
+
+    const toggle = container.querySelector('.cm-heading-fold-toggle');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-label')).toBe('Collapse heading');
+    expect(toggle?.getAttribute('data-tooltip')).toBe('Collapse heading');
+    expect(toggle?.getAttribute('title')).toBeNull();
+
+    fireEvent.mouseDown(toggle!, { button: 0 });
+
+    const placeholder = container.querySelector('.cm-heading-fold-placeholder');
+    expect(placeholder).not.toBeNull();
+    expect(placeholder?.getAttribute('aria-label')).toBe('Expand heading');
+    expect(placeholder?.getAttribute('data-tooltip')).toBe('Expand heading');
+    expect(placeholder?.getAttribute('title')).toBeNull();
+  });
 });

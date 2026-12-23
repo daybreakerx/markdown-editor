@@ -221,7 +221,7 @@ class HeadingFoldToggleWidget extends WidgetType {
     const label = this.folded ? this.unfoldAria : this.foldAria;
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-expanded', String(!this.folded));
-    button.title = label;
+    button.dataset.tooltip = label;
 
     const svgNs = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNs, 'svg');
@@ -320,7 +320,7 @@ export function createHeadingFoldExtension(
       btn.className = 'cm-heading-fold-placeholder';
       btn.textContent = '···';
       btn.setAttribute('aria-label', labels.unfoldHeadingAria);
-      btn.title = labels.unfoldHeadingAria;
+      btn.dataset.tooltip = labels.unfoldHeadingAria;
       btn.addEventListener('mousedown', (event) => {
         event.preventDefault();
         event.stopPropagation();
