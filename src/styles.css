@@ -745,6 +745,7 @@
 
 /* Heading folding toggle & placeholder */
 .dme-editor .cm-heading-fold-toggle {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -759,12 +760,15 @@
   vertical-align: middle;
   cursor: pointer;
   opacity: 0.28;
-  transform: rotate(0deg);
   transition:
     opacity 120ms ease,
-    transform 140ms ease,
     background-color 120ms ease,
     color 120ms ease;
+}
+
+.dme-editor .cm-heading-fold-toggle svg {
+  transform: rotate(0deg);
+  transition: transform 140ms ease;
 }
 
 .dme-editor .cm-line:hover .cm-heading-fold-toggle,
@@ -780,10 +784,14 @@
 .dme-editor .cm-heading-fold-toggle.is-folded {
   opacity: 0.85;
   color: var(--dme-accent);
+}
+
+.dme-editor .cm-heading-fold-toggle.is-folded svg {
   transform: rotate(-90deg);
 }
 
 .dme-editor .cm-heading-fold-placeholder {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -808,6 +816,60 @@
 .dme-editor .cm-heading-fold-placeholder:hover {
   background: color-mix(in srgb, var(--dme-accent) 22%, transparent);
   border-color: color-mix(in srgb, var(--dme-accent) 48%, transparent);
+}
+
+.dme-editor .cm-heading-fold-toggle[data-tooltip]::after,
+.dme-editor .cm-heading-fold-placeholder[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 40;
+  pointer-events: none;
+  white-space: nowrap;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(38, 35, 30, 0.95);
+  padding: 4px 10px;
+  font-family: var(--dme-font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0;
+  color: #fbf7ec;
+  box-shadow: 0 6px 18px rgba(24, 20, 14, 0.28);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms ease, visibility 0ms linear 120ms;
+}
+
+.dme-editor .cm-heading-fold-toggle[data-tooltip]::after {
+  left: 0;
+}
+
+.dme-editor .cm-heading-fold-placeholder[data-tooltip]::after {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.dme-editor .cm-heading-fold-placeholder[data-tooltip-align="start"]::after {
+  left: 0;
+  right: auto;
+  transform: none;
+}
+
+.dme-editor .cm-heading-fold-placeholder[data-tooltip-align="end"]::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.dme-editor .cm-heading-fold-toggle[data-tooltip]:hover::after,
+.dme-editor .cm-heading-fold-toggle[data-tooltip]:focus-visible::after,
+.dme-editor .cm-heading-fold-placeholder[data-tooltip]:hover::after,
+.dme-editor .cm-heading-fold-placeholder[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 120ms ease 220ms, visibility 0ms linear 220ms;
 }
 
 /* ==========================================================================

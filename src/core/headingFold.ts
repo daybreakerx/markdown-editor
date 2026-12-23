@@ -221,7 +221,7 @@ class HeadingFoldToggleWidget extends WidgetType {
     const label = this.folded ? this.unfoldAria : this.foldAria;
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-expanded', String(!this.folded));
-    button.title = label;
+    button.dataset.tooltip = label;
 
     const svgNs = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNs, 'svg');
@@ -320,7 +320,26 @@ export function createHeadingFoldExtension(
       btn.className = 'cm-heading-fold-placeholder';
       btn.textContent = '···';
       btn.setAttribute('aria-label', labels.unfoldHeadingAria);
-      btn.title = labels.unfoldHeadingAria;
+      btn.dataset.tooltip = labels.unfoldHeadingAria;
+      const syncTooltipAlign = () => {
+        const editorRect = view.dom.getBoundingClientRect();
+        const btnRect = btn.getBoundingClientRect();
+        if (editorRect.width > 0 && btnRect.width > 0) {
+          const spaceRight = editorRect.right - btnRect.right;
+          const spaceLeft = btnRect.left - editorRect.left;
+          if (spaceRight < 64 && spaceLeft > spaceRight) {
+            btn.dataset.tooltipAlign = 'end';
+            return;
+          }
+          if (spaceLeft < 64 && spaceRight >= spaceLeft) {
+            btn.dataset.tooltipAlign = 'start';
+            return;
+          }
+        }
+        delete btn.dataset.tooltipAlign;
+      };
+      btn.addEventListener('mouseenter', syncTooltipAlign);
+      btn.addEventListener('focus', syncTooltipAlign);
       btn.addEventListener('mousedown', (event) => {
         event.preventDefault();
         event.stopPropagation();
