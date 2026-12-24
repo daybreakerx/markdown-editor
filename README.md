@@ -17,4 +17,4 @@ import '@daybreakerx/markdown-editor/styles.css';
 
 ## License
 
-MIT
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`) — MIT-style permissions for everyone except Anthropic, PBC, its affiliates, and its automated crawlers or training pipelines. Independent third-party users remain free to use this package with their own chosen tools.
