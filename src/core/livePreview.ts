@@ -599,24 +599,33 @@ function buildDecorations(
           return;
         }
 
-        // 1.5 Unordered list bullets (`- `, `* `, `+ `) -> solid dot (excluding task checkboxes)
+        // 1.5 Unordered list bullets (`- `, `* `, `+ `) -> solid dot, ordered list markers (`1. `, `1) `) -> bold marker
         if (name === 'ListMark') {
           const listItem = node.node.parent;
           const listParent = listItem?.parent;
-          if (
-            listItem?.name === 'ListItem' &&
-            listParent?.name === 'BulletList' &&
-            !listItem.getChild('Task')
-          ) {
-            const markerText = state.sliceDoc(node.from, node.to);
-            if (markerText === '-' || markerText === '*' || markerText === '+') {
-              if (!selectionIntersects(state, node.from, node.to)) {
-                decos.push(
-                  Decoration.replace({
-                    widget: new BulletWidget(),
-                  }).range(node.from, node.to)
-                );
+          if (listItem?.name === 'ListItem' && !listItem.getChild('Task')) {
+            if (listParent?.name === 'BulletList') {
+              const markerText = state.sliceDoc(node.from, node.to);
+              if (
+                markerText === '-' ||
+                markerText === '*' ||
+                markerText === '+'
+              ) {
+                if (!selectionIntersects(state, node.from, node.to)) {
+                  decos.push(
+                    Decoration.replace({
+                      widget: new BulletWidget(),
+                    }).range(node.from, node.to)
+                  );
+                }
               }
+            } else if (listParent?.name === 'OrderedList') {
+              decos.push(
+                Decoration.mark({ class: 'cm-lp-ordered-mark' }).range(
+                  node.from,
+                  node.to
+                )
+              );
             }
           }
           return;

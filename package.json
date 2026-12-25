@@ -1,6 +1,6 @@
 {
   "name": "@daybreakerx/markdown-editor",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Obsidian-style Live Preview and XSS-safe Reading Mode Markdown editor built on CodeMirror 6 and Lezer for React 19.",
   "license": "LicenseRef-MITNC-1.0",
   "type": "module",

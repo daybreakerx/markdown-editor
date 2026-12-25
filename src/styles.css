@@ -190,6 +190,13 @@
   margin: 0 2px 2px 4px;
 }
 
+/* Ordered list markers (`1. `, `2) `) — aligned with solid unordered bullets */
+.dme-editor .cm-lp-ordered-mark {
+  color: var(--dme-text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Task checkboxes */
 .dme-editor .cm-lp-checkbox,
 .dme-reading .dme-checkbox {
@@ -995,6 +1002,12 @@
 
 .dme-reading ol.dme-list {
   list-style-type: decimal;
+}
+
+.dme-reading ol.dme-list > li::marker {
+  color: var(--dme-text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .dme-reading .dme-task-list {

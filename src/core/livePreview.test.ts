@@ -486,4 +486,19 @@ describe('unordered list bullet rendering', () => {
       parent.remove();
     }
   });
+
+  it('decorates ordered list markers without affecting unordered bullets or inline numbers', () => {
+    const doc =
+      '1. first\n2. second\n   1. nested\n10) tenth\n- bullet\nVersion 1.2 note';
+    const { view, parent } = createView(doc, doc.length);
+    try {
+      const orderedMarks = Array.from(
+        view.dom.querySelectorAll('.cm-lp-ordered-mark')
+      ).map((el) => el.textContent);
+      expect(orderedMarks).toEqual(['1.', '2.', '1.', '10)']);
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
 });
