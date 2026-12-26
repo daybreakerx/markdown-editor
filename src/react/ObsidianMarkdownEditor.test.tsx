@@ -309,4 +309,115 @@ describe('ObsidianMarkdownEditor', () => {
     expect(placeholder?.getAttribute('data-tooltip')).toBe('Expand heading');
     expect(placeholder?.getAttribute('title')).toBeNull();
   });
+
+  it('defers external value sync while IME composition is active without interrupting input', () => {
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+    let composing = true;
+    vi.spyOn(view, 'composing', 'get').mockImplementation(() => composing);
+
+    fireEvent.compositionStart(cmContent);
+    expect(view.composing).toBe(true);
+
+    const dispatchSpy = vi.spyOn(view, 'dispatch');
+    rerender(<ObsidianMarkdownEditor value="External update" mode="live" />);
+
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    composing = false;
+  });
+
+  it('does not overwrite locally committed IME text with a stale external value after compositionend', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+    let composing = true;
+    vi.spyOn(view, 'composing', 'get').mockImplementation(() => composing);
+
+    fireEvent.compositionStart(cmContent);
+    expect(view.composing).toBe(true);
+
+    // Stale external value arrives during composition and is deferred
+    rerender(
+      <ObsidianMarkdownEditor
+        value="Stale external"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    // Local IME edit happens during composition
+    act(() => {
+      view.dispatch({
+        changes: { from: 5, to: 5, insert: '世界' },
+        userEvent: 'input.type.compose',
+      });
+    });
+    expect(onChange).toHaveBeenCalledWith('Hello世界');
+    expect(view.state.doc.toString()).toBe('Hello世界');
+
+    // Composition ends: stale external value must be dropped instead of overwriting local text
+    await act(async () => {
+      composing = false;
+      fireEvent.compositionEnd(cmContent);
+      await Promise.resolve();
+    });
+
+    expect(view.composing).toBe(false);
+    expect(view.state.doc.toString()).toBe('Hello世界');
+
+    // Subsequent external sync outside composition works normally
+    rerender(
+      <ObsidianMarkdownEditor
+        value="Converged after composition"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(view.state.doc.toString()).toBe('Converged after composition');
+  });
+
+  it('converges to pending external value after compositionend when no local edit occurred', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+    let composing = true;
+    vi.spyOn(view, 'composing', 'get').mockImplementation(() => composing);
+
+    fireEvent.compositionStart(cmContent);
+    expect(view.composing).toBe(true);
+
+    rerender(
+      <ObsidianMarkdownEditor
+        value={'External converged\r\nLine 2'}
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    await act(async () => {
+      composing = false;
+      fireEvent.compositionEnd(cmContent);
+      await Promise.resolve();
+    });
+
+    expect(view.composing).toBe(false);
+    expect(view.state.doc.toString()).toBe('External converged\nLine 2');
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

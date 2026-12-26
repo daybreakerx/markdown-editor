@@ -141,6 +141,8 @@ export const ObsidianMarkdownEditor = forwardRef<
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const uploadSeqRef = useRef(0);
+  const pendingExternalValueRef = useRef<string | null>(null);
+  const editedDuringCompositionRef = useRef(false);
 
   const readOnlyCompartmentRef = useRef(new Compartment());
   const placeholderCompartmentRef = useRef(new Compartment());
@@ -218,6 +220,23 @@ export const ObsidianMarkdownEditor = forwardRef<
     completionRef.current = next;
     setCompletion(next);
   }, []);
+
+  const applyExternalSync = useCallback(
+    (view: EditorView, normalizedValue: string) => {
+      const current = view.state.doc.toString();
+      if (current !== normalizedValue) {
+        view.dispatch({
+          changes: { from: 0, to: current.length, insert: normalizedValue },
+          annotations: externalSyncAnnotation.of(true),
+          userEvent: 'sync.external',
+        });
+        if (initialFoldedHeadingsRef.current?.length) {
+          applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
+        }
+      }
+    },
+    []
+  );
 
   const refreshCompletion = useCallback(
     (view: EditorView) => {
@@ -384,6 +403,8 @@ export const ObsidianMarkdownEditor = forwardRef<
     );
 
     let disposed = false;
+    let compositionSeq = 0;
+    let inComposition = false;
 
     const uploadImagesAt = (
       view: EditorView,
@@ -523,6 +544,15 @@ export const ObsidianMarkdownEditor = forwardRef<
               Boolean(tr.annotation(externalSyncAnnotation))
             );
           if (update.docChanged && !isExternalSync) {
+            if (
+              update.view.composing ||
+              inComposition ||
+              update.transactions.some((tr) =>
+                tr.isUserEvent('input.type.compose')
+              )
+            ) {
+              editedDuringCompositionRef.current = true;
+            }
             onChangeRef.current?.(update.state.doc.toString());
           }
           if (update.focusChanged) {
@@ -546,6 +576,33 @@ export const ObsidianMarkdownEditor = forwardRef<
       applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
     }
 
+    const handleCompositionStart = () => {
+      compositionSeq += 1;
+      inComposition = true;
+      editedDuringCompositionRef.current = false;
+    };
+
+    const handleCompositionEnd = () => {
+      const seq = compositionSeq;
+      queueMicrotask(() => {
+        if (disposed || seq !== compositionSeq || view.composing) return;
+        inComposition = false;
+        const pending = pendingExternalValueRef.current;
+        const hadLocalEdit = editedDuringCompositionRef.current;
+        pendingExternalValueRef.current = null;
+        editedDuringCompositionRef.current = false;
+        if (hadLocalEdit) {
+          return;
+        }
+        if (pending !== null) {
+          applyExternalSync(view, pending);
+        }
+      });
+    };
+
+    view.contentDOM.addEventListener('compositionstart', handleCompositionStart);
+    view.contentDOM.addEventListener('compositionend', handleCompositionEnd);
+
     const handleScroll = () => {
       if (completionRef.current) refreshCompletion(view);
     };
@@ -554,32 +611,43 @@ export const ObsidianMarkdownEditor = forwardRef<
     return () => {
       disposed = true;
       host.removeEventListener('scroll', handleScroll);
+      view.contentDOM.removeEventListener(
+        'compositionstart',
+        handleCompositionStart
+      );
+      view.contentDOM.removeEventListener(
+        'compositionend',
+        handleCompositionEnd
+      );
+      pendingExternalValueRef.current = null;
+      editedDuringCompositionRef.current = false;
       view.destroy();
       viewRef.current = null;
       completionRef.current = null;
       setCompletion(null);
       setEditorFocused(false);
     };
-  }, [mode, applyCompletion, acceptCompletionItem, refreshCompletion]);
+  }, [
+    mode,
+    applyCompletion,
+    acceptCompletionItem,
+    refreshCompletion,
+    applyExternalSync,
+  ]);
 
   // Sync external value changes in live mode
   useEffect(() => {
     if (mode !== 'live') return;
     const view = viewRef.current;
     if (!view) return;
-    const current = view.state.doc.toString();
     const normalizedValue = value.replace(/\r\n?/g, '\n');
-    if (current !== normalizedValue) {
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: normalizedValue },
-        annotations: externalSyncAnnotation.of(true),
-        userEvent: 'sync.external',
-      });
-      if (initialFoldedHeadingsRef.current?.length) {
-        applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
-      }
+    if (view.composing) {
+      pendingExternalValueRef.current = normalizedValue;
+      return;
     }
-  }, [value, mode]);
+    pendingExternalValueRef.current = null;
+    applyExternalSync(view, normalizedValue);
+  }, [value, mode, applyExternalSync]);
 
   // Dynamically reconfigure readOnly
   useEffect(() => {
