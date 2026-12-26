@@ -310,7 +310,7 @@ describe('ObsidianMarkdownEditor', () => {
     expect(placeholder?.getAttribute('title')).toBeNull();
   });
 
-  it('defers external value sync while IME composition is active without interrupting input', () => {
+  it('defers external value sync while IME composition is active without interrupting input', async () => {
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="Hello" mode="live" />
     );
@@ -329,7 +329,47 @@ describe('ObsidianMarkdownEditor', () => {
     expect(dispatchSpy).not.toHaveBeenCalled();
     expect(view.state.doc.toString()).toBe('Hello');
 
-    composing = false;
+    await act(async () => {
+      composing = false;
+      fireEvent.compositionEnd(cmContent);
+      await Promise.resolve();
+    });
+  });
+
+  it('guards the initial compositionstart window when view.composing is still false but view.compositionStarted is true', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+
+    // Real CodeMirror 6 lifecycle without mocking view.composing:
+    // compositionstart sets inputState.composing = 0 => composing === false, compositionStarted === true
+    fireEvent.compositionStart(cmContent);
+    expect(view.composing).toBe(false);
+    expect(view.compositionStarted).toBe(true);
+
+    const dispatchSpy = vi.spyOn(view, 'dispatch');
+    rerender(
+      <ObsidianMarkdownEditor
+        value="External during start window"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    await act(async () => {
+      fireEvent.compositionEnd(cmContent);
+      await Promise.resolve();
+    });
+
+    expect(view.compositionStarted).toBe(false);
+    expect(view.state.doc.toString()).toBe('External during start window');
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('does not overwrite locally committed IME text with a stale external value after compositionend', async () => {
@@ -418,6 +458,40 @@ describe('ObsidianMarkdownEditor', () => {
 
     expect(view.composing).toBe(false);
     expect(view.state.doc.toString()).toBe('External converged\nLine 2');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('recovers composition state and flushes pending external sync on blur if compositionend was missed', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+    let compositionStarted = true;
+    vi.spyOn(view, 'compositionStarted', 'get').mockImplementation(
+      () => compositionStarted
+    );
+
+    fireEvent.compositionStart(cmContent);
+    rerender(
+      <ObsidianMarkdownEditor
+        value="External after missed end"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    // Simulate abnormal interruption where blur happens without compositionend
+    await act(async () => {
+      compositionStarted = false;
+      fireEvent.blur(cmContent);
+      await Promise.resolve();
+    });
+
+    expect(view.state.doc.toString()).toBe('External after missed end');
     expect(onChange).not.toHaveBeenCalled();
   });
 });
