@@ -48,6 +48,26 @@ import {
 import { MarkdownReadingView } from './MarkdownReadingView';
 
 const externalSyncAnnotation = Annotation.define<boolean>();
+const COMPOSITION_FLUSH_DELAY_MS = 50;
+const COMPOSITION_BLUR_DELAY_MS = 20;
+const MAX_COMPOSITION_FLUSH_RETRIES = 3;
+
+function isViewComposing(view: EditorView): boolean {
+  return view.composing || view.compositionStarted;
+}
+
+function getContentEditContext(contentDOM: HTMLElement): EventTarget | null {
+  const candidate = (contentDOM as HTMLElement & { editContext?: unknown })
+    .editContext;
+  if (
+    candidate &&
+    typeof (candidate as EventTarget).addEventListener === 'function' &&
+    typeof (candidate as EventTarget).removeEventListener === 'function'
+  ) {
+    return candidate as EventTarget;
+  }
+  return null;
+}
 
 export interface ObsidianMarkdownEditorHandle {
   focus: () => void;
@@ -144,6 +164,8 @@ export const ObsidianMarkdownEditor = forwardRef<
   const pendingExternalValueRef = useRef<string | null>(null);
   const editedDuringCompositionRef = useRef(false);
   const inCompositionRef = useRef(false);
+  const compositionFlushPendingRef = useRef(false);
+  const staleComposingAfterBlurRef = useRef(false);
 
   const readOnlyCompartmentRef = useRef(new Compartment());
   const placeholderCompartmentRef = useRef(new Compartment());
@@ -405,10 +427,9 @@ export const ObsidianMarkdownEditor = forwardRef<
 
     let disposed = false;
     let compositionSeq = 0;
+    let wasComposing = false;
     let compositionFlushTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const isViewComposing = (targetView: EditorView) =>
-      targetView.composing || targetView.compositionStarted;
+    let compositionBlurTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearCompositionFlushTimer = () => {
       if (compositionFlushTimer !== null) {
@@ -416,6 +437,21 @@ export const ObsidianMarkdownEditor = forwardRef<
         compositionFlushTimer = null;
       }
     };
+
+    const clearCompositionBlurTimer = () => {
+      if (compositionBlurTimer !== null) {
+        clearTimeout(compositionBlurTimer);
+        compositionBlurTimer = null;
+      }
+    };
+
+    const clearCompositionTimers = () => {
+      clearCompositionFlushTimer();
+      clearCompositionBlurTimer();
+      compositionFlushPendingRef.current = false;
+    };
+
+    let scheduleCompositionFinalize = (_seq: number) => {};
 
     const uploadImagesAt = (
       view: EditorView,
@@ -549,6 +585,7 @@ export const ObsidianMarkdownEditor = forwardRef<
           extraExtensionsRef.current ?? []
         ),
         EditorView.updateListener.of((update) => {
+          const currentlyComposing = isViewComposing(update.view);
           const isExternalSync =
             update.transactions.length > 0 &&
             update.transactions.every((tr) =>
@@ -556,16 +593,36 @@ export const ObsidianMarkdownEditor = forwardRef<
             );
           if (update.docChanged && !isExternalSync) {
             if (
-              isViewComposing(update.view) ||
+              currentlyComposing ||
               inCompositionRef.current ||
+              compositionFlushPendingRef.current ||
               update.transactions.some((tr) =>
                 tr.isUserEvent('input.type.compose')
               )
             ) {
               editedDuringCompositionRef.current = true;
+              if (compositionFlushPendingRef.current) {
+                clearCompositionTimers();
+                pendingExternalValueRef.current = null;
+                if (!currentlyComposing) {
+                  inCompositionRef.current = false;
+                  editedDuringCompositionRef.current = false;
+                }
+              }
             }
             onChangeRef.current?.(update.state.doc.toString());
           }
+
+          const exitedComposition =
+            (wasComposing && !currentlyComposing) ||
+            (!currentlyComposing &&
+              inCompositionRef.current &&
+              !compositionFlushPendingRef.current);
+          wasComposing = currentlyComposing;
+          if (exitedComposition && !compositionFlushPendingRef.current) {
+            scheduleCompositionFinalize(compositionSeq);
+          }
+
           if (update.focusChanged) {
             setEditorFocused(update.view.hasFocus);
           }
@@ -587,21 +644,49 @@ export const ObsidianMarkdownEditor = forwardRef<
       applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
     }
 
-    const finalizeCompositionSync = (seq: number, attempt = 0) => {
+    const finalizeCompositionSync = (
+      seq: number,
+      attempt = 0,
+      waitedPostEndWindow = false
+    ) => {
       if (disposed || seq !== compositionSeq) return;
       if (isViewComposing(view)) {
-        if (attempt < 3) {
+        if (attempt < MAX_COMPOSITION_FLUSH_RETRIES) {
           clearCompositionFlushTimer();
+          compositionFlushPendingRef.current = true;
           compositionFlushTimer = setTimeout(() => {
             compositionFlushTimer = null;
-            finalizeCompositionSync(seq, attempt + 1);
-          }, 50);
+            finalizeCompositionSync(seq, attempt + 1, waitedPostEndWindow);
+          }, COMPOSITION_FLUSH_DELAY_MS);
+          return;
         }
+        // Retry limit exhausted: release inCompositionRef so subsequent external
+        // syncs are never permanently deadlocked.
+        compositionFlushPendingRef.current = false;
+        inCompositionRef.current = false;
+        wasComposing = false;
+        pendingExternalValueRef.current = null;
+        editedDuringCompositionRef.current = false;
         return;
       }
-      inCompositionRef.current = false;
+
       const pending = pendingExternalValueRef.current;
       const hadLocalEdit = editedDuringCompositionRef.current;
+
+      if (!hadLocalEdit && pending !== null && !waitedPostEndWindow) {
+        clearCompositionFlushTimer();
+        compositionFlushPendingRef.current = true;
+        compositionFlushTimer = setTimeout(() => {
+          compositionFlushTimer = null;
+          finalizeCompositionSync(seq, attempt, true);
+        }, COMPOSITION_FLUSH_DELAY_MS);
+        return;
+      }
+
+      compositionFlushPendingRef.current = false;
+      inCompositionRef.current = false;
+      staleComposingAfterBlurRef.current = false;
+      wasComposing = false;
       pendingExternalValueRef.current = null;
       editedDuringCompositionRef.current = false;
       if (hadLocalEdit) {
@@ -612,34 +697,77 @@ export const ObsidianMarkdownEditor = forwardRef<
       }
     };
 
+    scheduleCompositionFinalize = (seq: number) => {
+      compositionFlushPendingRef.current = true;
+      queueMicrotask(() => {
+        finalizeCompositionSync(seq);
+      });
+    };
+
     const handleCompositionStart = () => {
-      clearCompositionFlushTimer();
+      clearCompositionTimers();
       compositionSeq += 1;
+      staleComposingAfterBlurRef.current = false;
+      if (editedDuringCompositionRef.current) {
+        pendingExternalValueRef.current = null;
+      }
       inCompositionRef.current = true;
       editedDuringCompositionRef.current = false;
+      wasComposing = true;
     };
 
     const handleCompositionEnd = () => {
-      const seq = compositionSeq;
-      queueMicrotask(() => {
-        finalizeCompositionSync(seq);
-      });
+      staleComposingAfterBlurRef.current = false;
+      scheduleCompositionFinalize(compositionSeq);
+    };
+
+    const handleCompositionFocus = () => {
+      staleComposingAfterBlurRef.current = false;
     };
 
     const handleCompositionBlur = () => {
-      if (!inCompositionRef.current && pendingExternalValueRef.current === null) {
+      if (
+        !inCompositionRef.current &&
+        !isViewComposing(view) &&
+        pendingExternalValueRef.current === null
+      ) {
         return;
       }
       const seq = compositionSeq;
-      queueMicrotask(() => {
-        if (disposed || seq !== compositionSeq || isViewComposing(view)) return;
-        finalizeCompositionSync(seq);
-      });
+      clearCompositionBlurTimer();
+      compositionFlushPendingRef.current = true;
+      compositionBlurTimer = setTimeout(() => {
+        compositionBlurTimer = null;
+        if (disposed || seq !== compositionSeq) return;
+        if (view.hasFocus) {
+          compositionFlushPendingRef.current = compositionFlushTimer !== null;
+          return;
+        }
+        clearCompositionFlushTimer();
+        compositionFlushPendingRef.current = false;
+        inCompositionRef.current = false;
+        wasComposing = false;
+        staleComposingAfterBlurRef.current = isViewComposing(view);
+        const pending = pendingExternalValueRef.current;
+        const hadLocalEdit = editedDuringCompositionRef.current;
+        pendingExternalValueRef.current = null;
+        editedDuringCompositionRef.current = false;
+        if (hadLocalEdit) {
+          return;
+        }
+        if (pending !== null) {
+          applyExternalSync(view, pending);
+        }
+      }, COMPOSITION_BLUR_DELAY_MS);
     };
 
+    const editContext = getContentEditContext(view.contentDOM);
     view.contentDOM.addEventListener('compositionstart', handleCompositionStart);
     view.contentDOM.addEventListener('compositionend', handleCompositionEnd);
     view.contentDOM.addEventListener('blur', handleCompositionBlur);
+    view.contentDOM.addEventListener('focus', handleCompositionFocus);
+    editContext?.addEventListener('compositionstart', handleCompositionStart);
+    editContext?.addEventListener('compositionend', handleCompositionEnd);
 
     const handleScroll = () => {
       if (completionRef.current) refreshCompletion(view);
@@ -648,8 +776,13 @@ export const ObsidianMarkdownEditor = forwardRef<
 
     return () => {
       disposed = true;
-      clearCompositionFlushTimer();
+      clearCompositionTimers();
       host.removeEventListener('scroll', handleScroll);
+      editContext?.removeEventListener(
+        'compositionstart',
+        handleCompositionStart
+      );
+      editContext?.removeEventListener('compositionend', handleCompositionEnd);
       view.contentDOM.removeEventListener(
         'compositionstart',
         handleCompositionStart
@@ -659,7 +792,10 @@ export const ObsidianMarkdownEditor = forwardRef<
         handleCompositionEnd
       );
       view.contentDOM.removeEventListener('blur', handleCompositionBlur);
+      view.contentDOM.removeEventListener('focus', handleCompositionFocus);
       inCompositionRef.current = false;
+      compositionFlushPendingRef.current = false;
+      staleComposingAfterBlurRef.current = false;
       pendingExternalValueRef.current = null;
       editedDuringCompositionRef.current = false;
       view.destroy();
@@ -682,7 +818,16 @@ export const ObsidianMarkdownEditor = forwardRef<
     const view = viewRef.current;
     if (!view) return;
     const normalizedValue = value.replace(/\r\n?/g, '\n');
-    if (view.composing || view.compositionStarted || inCompositionRef.current) {
+    const viewComposing =
+      isViewComposing(view) && !staleComposingAfterBlurRef.current;
+    if (!viewComposing && !compositionFlushPendingRef.current) {
+      inCompositionRef.current = false;
+    }
+    if (
+      viewComposing ||
+      inCompositionRef.current ||
+      compositionFlushPendingRef.current
+    ) {
       pendingExternalValueRef.current = normalizedValue;
       return;
     }

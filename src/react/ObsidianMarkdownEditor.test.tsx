@@ -15,6 +15,7 @@ import {
 } from './ObsidianMarkdownEditor';
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -311,6 +312,7 @@ describe('ObsidianMarkdownEditor', () => {
   });
 
   it('defers external value sync while IME composition is active without interrupting input', async () => {
+    vi.useFakeTimers();
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="Hello" mode="live" />
     );
@@ -332,11 +334,15 @@ describe('ObsidianMarkdownEditor', () => {
     await act(async () => {
       composing = false;
       fireEvent.compositionEnd(cmContent);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(60);
     });
+
+    expect(view.composing).toBe(false);
+    expect(view.state.doc.toString()).toBe('External update');
   });
 
   it('guards the initial compositionstart window when view.composing is still false but view.compositionStarted is true', async () => {
+    vi.useFakeTimers();
     const onChange = vi.fn();
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
@@ -366,6 +372,12 @@ describe('ObsidianMarkdownEditor', () => {
       fireEvent.compositionEnd(cmContent);
       await Promise.resolve();
     });
+    // Still waiting for the 50ms delayed DOM flush window
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60);
+    });
 
     expect(view.compositionStarted).toBe(false);
     expect(view.state.doc.toString()).toBe('External during start window');
@@ -373,6 +385,7 @@ describe('ObsidianMarkdownEditor', () => {
   });
 
   it('does not overwrite locally committed IME text with a stale external value after compositionend', async () => {
+    vi.useFakeTimers();
     const onChange = vi.fn();
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
@@ -410,7 +423,7 @@ describe('ObsidianMarkdownEditor', () => {
     await act(async () => {
       composing = false;
       fireEvent.compositionEnd(cmContent);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(60);
     });
 
     expect(view.composing).toBe(false);
@@ -427,7 +440,49 @@ describe('ObsidianMarkdownEditor', () => {
     expect(view.state.doc.toString()).toBe('Converged after composition');
   });
 
+  it('cancels pending external sync if a delayed IME commit arrives within the post-compositionend flush window', async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+
+    fireEvent.compositionStart(cmContent);
+    rerender(
+      <ObsidianMarkdownEditor
+        value="Stale external"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    // compositionend fires before CM6's delayed DOM flush commits the text
+    await act(async () => {
+      fireEvent.compositionEnd(cmContent);
+      await Promise.resolve();
+    });
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    // Delayed IME commit arrives 20ms later (inside the 50ms flush window)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+      view.dispatch({
+        changes: { from: 5, to: 5, insert: '你好' },
+        userEvent: 'input.type.compose',
+      });
+      await vi.advanceTimersByTimeAsync(60);
+    });
+
+    expect(onChange).toHaveBeenCalledWith('Hello你好');
+    expect(view.state.doc.toString()).toBe('Hello你好');
+  });
+
   it('converges to pending external value after compositionend when no local edit occurred', async () => {
+    vi.useFakeTimers();
     const onChange = vi.fn();
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
@@ -453,7 +508,7 @@ describe('ObsidianMarkdownEditor', () => {
     await act(async () => {
       composing = false;
       fireEvent.compositionEnd(cmContent);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(60);
     });
 
     expect(view.composing).toBe(false);
@@ -461,7 +516,8 @@ describe('ObsidianMarkdownEditor', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('recovers composition state and flushes pending external sync on blur if compositionend was missed', async () => {
+  it('does not let stale external value from composition #1 overwrite committed text when composition #2 starts immediately and is cancelled', async () => {
+    vi.useFakeTimers();
     const onChange = vi.fn();
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
@@ -469,29 +525,140 @@ describe('ObsidianMarkdownEditor', () => {
 
     const cmContent = container.querySelector('.cm-content') as HTMLElement;
     const view = EditorView.findFromDOM(cmContent)!;
-    let compositionStarted = true;
-    vi.spyOn(view, 'compositionStarted', 'get').mockImplementation(
-      () => compositionStarted
-    );
 
+    // Composition #1: stale external value arrives, then user commits Chinese text
     fireEvent.compositionStart(cmContent);
     rerender(
       <ObsidianMarkdownEditor
-        value="External after missed end"
+        value="Stale external from #1"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    act(() => {
+      view.dispatch({
+        changes: { from: 5, to: 5, insert: '中文' },
+        userEvent: 'input.type.compose',
+      });
+    });
+    expect(view.state.doc.toString()).toBe('Hello中文');
+
+    // Composition #1 ends, and Composition #2 starts immediately BEFORE #1's microtask runs
+    fireEvent.compositionEnd(cmContent);
+    fireEvent.compositionStart(cmContent);
+
+    // User presses Esc to cancel Composition #2 without any local edit
+    await act(async () => {
+      fireEvent.compositionEnd(cmContent);
+      await vi.advanceTimersByTimeAsync(80);
+    });
+
+    // Newly committed Chinese text must NOT be overwritten by stale external value from #1
+    expect(view.state.doc.toString()).toBe('Hello中文');
+  });
+
+  it('recovers composition state and flushes pending external sync on real blur when compositionend is missed', async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" onChange={onChange} mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+
+    // Real CodeMirror 6 without mocking compositionStarted:
+    // CM6's observers.blur does NOT reset inputState.composing, so compositionStarted stays true.
+    fireEvent.compositionStart(cmContent);
+    expect(view.compositionStarted).toBe(true);
+
+    rerender(
+      <ObsidianMarkdownEditor
+        value="External after real blur"
         onChange={onChange}
         mode="live"
       />
     );
     expect(view.state.doc.toString()).toBe('Hello');
 
-    // Simulate abnormal interruption where blur happens without compositionend
+    // Blur without compositionend while view.hasFocus is false
     await act(async () => {
-      compositionStarted = false;
       fireEvent.blur(cmContent);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(40);
     });
 
-    expect(view.state.doc.toString()).toBe('External after missed end');
+    expect(view.state.doc.toString()).toBe('External after real blur');
     expect(onChange).not.toHaveBeenCalled();
+
+    // Subsequent external updates while still blurred must also continue syncing
+    rerender(
+      <ObsidianMarkdownEditor
+        value="Second external while blurred"
+        onChange={onChange}
+        mode="live"
+      />
+    );
+    expect(view.state.doc.toString()).toBe('Second external while blurred');
+  });
+
+  it('releases inCompositionRef after flush retry limit is exhausted so subsequent external sync is not deadlocked', async () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="Hello" mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    const view = EditorView.findFromDOM(cmContent)!;
+    let composing = true;
+    vi.spyOn(view, 'composing', 'get').mockImplementation(() => composing);
+
+    fireEvent.compositionStart(cmContent);
+    rerender(<ObsidianMarkdownEditor value="Deferred value" mode="live" />);
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    // compositionEnd fires while view.composing stays stuck true through all retries (3 x 50ms)
+    await act(async () => {
+      fireEvent.compositionEnd(cmContent);
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(view.state.doc.toString()).toBe('Hello');
+
+    // Once CM6 finally leaves composing state, subsequent external sync must NOT be deadlocked
+    composing = false;
+    rerender(<ObsidianMarkdownEditor value="Recovered after timeout" mode="live" />);
+    expect(view.state.doc.toString()).toBe('Recovered after timeout');
+  });
+
+  it('cleans up pending composition timers and refs cleanly on mode switch or unmount during composition', async () => {
+    vi.useFakeTimers();
+    const { container, rerender, unmount } = render(
+      <ObsidianMarkdownEditor value="Hello" mode="live" />
+    );
+
+    const cmContent = container.querySelector('.cm-content') as HTMLElement;
+    fireEvent.compositionStart(cmContent);
+    rerender(<ObsidianMarkdownEditor value="Pending during mode switch" mode="live" />);
+    fireEvent.compositionEnd(cmContent);
+
+    // Switch to reading mode while the 50ms post-compositionend timer is still pending
+    rerender(<ObsidianMarkdownEditor value="Pending during mode switch" mode="reading" />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(80);
+    });
+    expect(container.querySelector('.dme-reading')?.textContent).toContain(
+      'Pending during mode switch'
+    );
+
+    // Switch back to live mode, start another composition, and unmount with a pending timer
+    rerender(<ObsidianMarkdownEditor value="Back in live" mode="live" />);
+    const cmContent2 = container.querySelector('.cm-content') as HTMLElement;
+    fireEvent.compositionStart(cmContent2);
+    rerender(<ObsidianMarkdownEditor value="Pending on unmount" mode="live" />);
+    fireEvent.compositionEnd(cmContent2);
+
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(80);
+    });
   });
 });
