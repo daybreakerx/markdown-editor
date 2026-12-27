@@ -268,4 +268,33 @@ describe('v0.2.0 Rich Preview & Reading Mode', () => {
     await new Promise((r) => setTimeout(r, 40));
     expect(container.querySelector('.dme-editor')).not.toBeNull();
   });
+
+  it('renders multi-line block math containing blank lines in Reading Mode with accurate source line', async () => {
+    const md = [
+      '# Math Section',
+      '',
+      '$$',
+      'a = 1',
+      '',
+      'b = 2',
+      '$$',
+    ].join('\n');
+
+    const { container } = render(<MarkdownReadingView value={md} />);
+    const blocks = container.querySelectorAll('.dme-math-block');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.getAttribute('data-source-line')).toBe('3');
+    await waitFor(() => {
+      expect(blocks[0]?.querySelector('.katex')).not.toBeNull();
+    });
+  });
+
+  it('renders inline KaTeX math inside Live Preview table cells', async () => {
+    const md = 'Intro\n\n| Formula | Value |\n| --- | --- |\n| $E=mc^2$ | **ok** |';
+    const { container } = render(<ObsidianMarkdownEditor value={md} mode="live" />);
+    await waitFor(() => {
+      expect(container.querySelector('.cm-lp-table td .katex')).not.toBeNull();
+    });
+    expect(container.querySelector('.cm-lp-table td strong')?.textContent).toBe('ok');
+  });
 });

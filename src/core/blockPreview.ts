@@ -86,6 +86,8 @@ class TableBlockWidget extends WidgetType {
     const wrap = document.createElement('div');
     wrap.className = `cm-lp-table-wrap${this.readOnly ? ' is-readonly' : ''}`;
     wrap.dataset.blockPreview = 'table';
+    const isDisposed = () => wrap.dataset.lpDisposed === '1';
+    const onAsyncLayout = () => view.requestMeasure();
 
     if (!this.readOnly && this.editHint) {
       wrap.title = this.editHint;
@@ -126,6 +128,8 @@ class TableBlockWidget extends WidgetType {
           enableMath: this.enableMath,
           onOpenLink: this.onOpenLink,
           onOpenWikilink: this.onOpenWikilink,
+          isDisposed,
+          onAsyncLayout,
         });
       }
       bindCellClick(th, cellOffset);
@@ -150,6 +154,8 @@ class TableBlockWidget extends WidgetType {
               enableMath: this.enableMath,
               onOpenLink: this.onOpenLink,
               onOpenWikilink: this.onOpenWikilink,
+              isDisposed,
+              onAsyncLayout,
             });
           }
           bindCellClick(td, cellOffset);
@@ -174,6 +180,10 @@ class TableBlockWidget extends WidgetType {
     }
 
     return wrap;
+  }
+
+  destroy(dom: HTMLElement): void {
+    dom.dataset.lpDisposed = '1';
   }
 
   ignoreEvent(): boolean {
@@ -402,6 +412,8 @@ class CalloutBlockWidget extends WidgetType {
     }${this.readOnly ? ' is-readonly' : ''}`;
     card.dataset.callout = this.header.normalizedType;
     card.dataset.blockPreview = 'callout';
+    const isDisposed = () => card.dataset.lpDisposed === '1';
+    const onAsyncLayout = () => view.requestMeasure();
 
     const headerEl: HTMLElement = document.createElement(collapsible ? 'button' : 'div');
     headerEl.className = `dme-callout-header${collapsible ? ' is-collapsible' : ''}`;
@@ -421,6 +433,8 @@ class CalloutBlockWidget extends WidgetType {
       enableMath: this.enableMath,
       onOpenLink: this.onOpenLink,
       onOpenWikilink: this.onOpenWikilink,
+      isDisposed,
+      onAsyncLayout,
     });
 
     headerEl.append(iconSpan, titleSpan);
@@ -462,6 +476,8 @@ class CalloutBlockWidget extends WidgetType {
             enableMath: this.enableMath,
             onOpenLink: this.onOpenLink,
             onOpenWikilink: this.onOpenWikilink,
+            isDisposed,
+            onAsyncLayout,
           });
         });
         contentEl.appendChild(p);
@@ -515,6 +531,10 @@ class CalloutBlockWidget extends WidgetType {
     }
 
     return card;
+  }
+
+  destroy(dom: HTMLElement): void {
+    dom.dataset.lpDisposed = '1';
   }
 
   ignoreEvent(): boolean {

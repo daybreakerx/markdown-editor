@@ -42,6 +42,7 @@ import {
   type HighlightMatch,
 } from '../core/livePreview';
 import {
+  parseBlockMathInDoc,
   parseInlineMathInLine,
   renderKatexToElement,
   type InlineMathMatch,
@@ -1680,9 +1681,49 @@ function renderBlockList(
   keyPrefix: string,
   isTopLevel: boolean
 ): ReactNode[] {
-  return nodes.map((node, idx) =>
-    renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`, isTopLevel)
-  );
+  const blockMathMatches =
+    ctx.features.math && nodes.length > 0
+      ? parseBlockMathInDoc(ctx.source, 0)
+      : [];
+
+  if (blockMathMatches.length === 0) {
+    return nodes.map((node, idx) =>
+      renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`, isTopLevel)
+    );
+  }
+
+  const output: ReactNode[] = [];
+  const emittedMathIndices = new Set<number>();
+
+  for (let idx = 0; idx < nodes.length; idx += 1) {
+    const node = nodes[idx]!;
+    const mathIdx = blockMathMatches.findIndex(
+      (m) => node.from >= m.from && node.to <= m.to
+    );
+    if (mathIdx !== -1) {
+      if (!emittedMathIndices.has(mathIdx)) {
+        emittedMathIndices.add(mathIdx);
+        const match = blockMathMatches[mathIdx]!;
+        const sourceLine = isTopLevel
+          ? getSourceLine(ctx, match.from)
+          : undefined;
+        output.push(
+          <ReadingMathBlock
+            key={`${keyPrefix}-math-${mathIdx}-${match.from}`}
+            tex={match.tex}
+            labels={ctx.labels}
+            sourceLine={sourceLine}
+          />
+        );
+      }
+      continue;
+    }
+    output.push(
+      renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`, isTopLevel)
+    );
+  }
+
+  return output;
 }
 
 /**

@@ -12,6 +12,11 @@ const DISALLOWED_SVG_TAGS = new Set([
   'meta',
   'link',
   'base',
+  'animate',
+  'animatemotion',
+  'animatetransform',
+  'set',
+  'handler',
 ]);
 
 const URL_ATTRS = new Set([
@@ -101,9 +106,11 @@ function isSafeSvgHref(value: string): boolean {
 }
 
 function sanitizeSvgStyle(styleValue: string): string {
-  // Strip expression(), @import, and any url(...) that is not an internal #id reference
+  // Strip CSS comments, expression(), behavior:, @import, and any url(...) that is not an internal #id reference
   return styleValue
+    .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/behavior\s*:[^;]*;?/gi, '')
     .replace(/@import[^;]*;?/gi, '')
     .replace(/url\s*\(\s*(?:['"]\s*)?(?!#)[^)]*\)/gi, 'none');
 }

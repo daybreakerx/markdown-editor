@@ -9,6 +9,7 @@ import { parseMarkdownHeadingsFromString } from './headingFold';
 import {
   parseGfmTableText,
   parseTableDelimiterAlignments,
+  renderInlineMarkdownToDom,
 } from './tableParser';
 
 describe('callout, table, headings-from-string, and codeHighlight core helpers', () => {
@@ -83,5 +84,13 @@ describe('callout, table, headings-from-string, and codeHighlight core helpers',
     expect(tokens.map((t) => t.text).join('')).toBe('const x: number = 42;');
     expect(tokens.some((t) => t.className === 'dme-tok-keyword')).toBe(true);
     expect(tokens.some((t) => t.className === 'dme-tok-number')).toBe(true);
+  });
+
+  it('renders inline markdown and math inside table cells even with list-like prefixes or detached containers', async () => {
+    const cell = document.createElement('td');
+    renderInlineMarkdownToDom(cell, '- **Bold item** with $x^2$');
+    expect(cell.querySelector('strong')?.textContent).toBe('Bold item');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(cell.querySelector('.katex')).not.toBeNull();
   });
 });

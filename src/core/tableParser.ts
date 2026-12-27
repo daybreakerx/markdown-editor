@@ -163,6 +163,8 @@ export interface DomInlineRenderOptions {
   onOpenLink?: (url: string) => void;
   onOpenWikilink?: (target: string) => void;
   targetDocument?: Document;
+  isDisposed?: () => boolean;
+  onAsyncLayout?: () => void;
 }
 
 function isSafeHttpUrlLocal(url: string): boolean {
@@ -374,9 +376,9 @@ function renderInlineDomSlice(
       span.textContent = `$${token.tex}$`;
       void renderKatexToElement(token.tex, false, doc)
         .then((el) => {
-          if (span.isConnected) {
-            span.replaceChildren(el);
-          }
+          if (options.isDisposed?.()) return;
+          span.replaceChildren(el);
+          options.onAsyncLayout?.();
         })
         .catch(() => {
           // Keep plain TeX fallback
@@ -542,8 +544,15 @@ export function renderInlineMarkdownToDom(
 ): void {
   if (!text) return;
   const tree = markdownLanguage.parser.parse(text);
-  const top = tree.topNode;
-  const firstBlock = top.firstChild;
-  const candidateNodes = firstBlock ? getDirectChildren(firstBlock) : [];
+  const candidateNodes: SyntaxNode[] = [];
+  tree.iterate({
+    enter(nodeRef) {
+      if (INLINE_DOM_NODES.has(nodeRef.name)) {
+        candidateNodes.push(nodeRef.node);
+        return false;
+      }
+      return undefined;
+    },
+  });
   renderInlineDomSlice(container, text, 0, text.length, candidateNodes, options);
 }

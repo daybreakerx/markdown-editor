@@ -298,8 +298,14 @@ function sanitizeKatexTree(root: HTMLElement): void {
 }
 
 let katexLoaderPromise: Promise<typeof import('katex')> | null = null;
+let katexCssRequested = false;
 
 async function loadKatex(): Promise<typeof import('katex')> {
+  if (!katexCssRequested && typeof document !== 'undefined') {
+    katexCssRequested = true;
+    // @ts-expect-error CSS side-effect import resolved by host bundler (e.g. Vite)
+    void import('katex/dist/katex.min.css').catch(() => {});
+  }
   if (!katexLoaderPromise) {
     katexLoaderPromise = import('katex');
   }

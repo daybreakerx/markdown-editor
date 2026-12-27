@@ -637,6 +637,7 @@ class CodeBlockToolbarWidget extends WidgetType {
     btn.setAttribute('aria-label', this.copyLabel);
 
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
+    const isDisposed = () => bar.dataset.lpDisposed === '1';
     btn.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -645,13 +646,15 @@ class CodeBlockToolbarWidget extends WidgetType {
       if (typeof write === 'function') {
         void Promise.resolve(write.call(navigator.clipboard, this.code))
           .then(() => {
+            if (isDisposed()) return;
             btn.textContent = this.copiedLabel;
             btn.classList.add('is-copied');
             if (resetTimer !== null) clearTimeout(resetTimer);
             resetTimer = setTimeout(() => {
+              resetTimer = null;
+              if (isDisposed()) return;
               btn.textContent = this.copyLabel;
               btn.classList.remove('is-copied');
-              resetTimer = null;
             }, 1500);
           })
           .catch(() => {});
@@ -660,6 +663,10 @@ class CodeBlockToolbarWidget extends WidgetType {
 
     bar.appendChild(btn);
     return bar;
+  }
+
+  destroy(dom: HTMLElement): void {
+    dom.dataset.lpDisposed = '1';
   }
 
   ignoreEvent(): boolean {
