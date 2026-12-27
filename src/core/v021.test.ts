@@ -267,3 +267,68 @@ describe('v0.2.1 core: Obsidian comments %%...%%', () => {
     }
   });
 });
+
+describe('v0.2.1 core: review regression guards', () => {
+  it('renders block widgets in frontmatter-less documents containing %%...%% comments, while skipping blocks inside comments', () => {
+    const doc = [
+      'Intro %%inline note%%',
+      '',
+      '| A | B |',
+      '| - | - |',
+      '| 1 %%cell note%% | 2 |',
+      '',
+      '> [!info] Callout with %%muted%% text',
+      '> Body line',
+      '',
+      '%%',
+      '| Hidden | Table |',
+      '| ------ | ----- |',
+      '| x | y |',
+      '%%',
+      '',
+      'After',
+    ].join('\n');
+
+    const view = createTestView(doc, 0);
+    try {
+      const tables = view.dom.querySelectorAll('.cm-lp-block-shell-table');
+      expect(tables.length).toBe(1);
+      expect(tables[0]?.querySelector('.cm-lp-comment')?.textContent).toBe('%%cell note%%');
+
+      const callouts = view.dom.querySelectorAll('.cm-lp-block-shell-callout');
+      expect(callouts.length).toBe(1);
+      expect(callouts[0]?.querySelector('.cm-lp-comment')?.textContent).toBe('%%muted%%');
+    } finally {
+      view.destroy();
+      view.dom.parentElement?.remove();
+    }
+  });
+
+  it('does not dim the last code line of an unclosed fenced code block', () => {
+    const doc = ['Intro', '', '```ts', 'const stillTyping = 1;'].join('\n');
+    const view = createTestView(doc, 0);
+    try {
+      expect(view.dom.querySelector('.cm-lp-codeblock-fence-dim')).toBeNull();
+    } finally {
+      view.destroy();
+      view.dom.parentElement?.remove();
+    }
+  });
+
+  it('keeps footnote definition styling when definition contains an inline %%comment%%', () => {
+    const doc = [
+      'Body ref[^1].',
+      '',
+      '[^1]: Footnote body %%internal note%%',
+    ].join('\n');
+    const view = createTestView(doc, 0);
+    try {
+      expect(view.dom.querySelector('.cm-lp-footnote-ref')?.textContent).toBe('[1]');
+      expect(view.dom.querySelector('.cm-lp-footnote-def-line')).not.toBeNull();
+      expect(view.dom.querySelector('.cm-lp-footnote-def-mark')?.textContent).toBe('[^1]:');
+    } finally {
+      view.destroy();
+      view.dom.parentElement?.remove();
+    }
+  });
+});

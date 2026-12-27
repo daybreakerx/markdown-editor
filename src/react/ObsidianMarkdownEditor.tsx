@@ -1094,7 +1094,9 @@ export const ObsidianMarkdownEditor = forwardRef<
           restoreRefineRafId = null;
           if (disposed) return;
           const scroller = getLiveScrollContainer(view, host);
-          const paddingTop = getElementPaddingTop(scroller);
+          const paddingTop =
+            getElementPaddingTop(scroller) +
+            getElementPaddingTop(view.contentDOM);
           try {
             const block = view.lineBlockAt(line.from);
             if (block.height > 0 || block.top > 0) {

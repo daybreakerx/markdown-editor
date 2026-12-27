@@ -606,6 +606,14 @@ function overlapsAny(
   return ranges.some((r) => from < r.to && to > r.from);
 }
 
+function isContainedInAny(
+  from: number,
+  to: number,
+  ranges: readonly { from: number; to: number }[]
+): boolean {
+  return ranges.some((r) => r.from <= from && to <= r.to);
+}
+
 function buildBlockPreviewDecorations(
   state: EditorState,
   options: BlockPreviewOptions
@@ -641,9 +649,10 @@ function buildBlockPreviewDecorations(
 
   tree.iterate({
     enter(node) {
+      if (node.name === 'Document') return;
       if (node.from < frontmatterEnd) return;
       if (overlapsAny(node.from, node.to, claimedRanges)) return false;
-      if (overlapsAny(node.from, node.to, commentRanges)) return false;
+      if (isContainedInAny(node.from, node.to, commentRanges)) return false;
 
       // 1. GFM Table
       if (features.tables && node.name === 'Table') {

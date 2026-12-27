@@ -692,6 +692,7 @@ class CodeBlockToolbarWidget extends WidgetType {
 
   destroy(dom: HTMLElement): void {
     dom.dataset.lpDisposed = '1';
+    (dom as HTMLElement & { __lpCleanup?: () => void }).__lpCleanup?.();
   }
 
   ignoreEvent(): boolean {
@@ -810,7 +811,10 @@ function buildFootnoteDecorations(
   const decos: Range<Decoration>[] = [];
   const frontmatterEnd = frontmatter ? frontmatter.to : 0;
   const defs = parseFootnoteDefinitions(docText, frontmatterEnd).filter(
-    (def) => !overlapsRanges(def.from, def.to, commentRanges)
+    (def) =>
+      !commentRanges.some(
+        (c) => c.from <= def.markerFrom && def.markerTo <= c.to
+      )
   );
 
   const defById = new Map<string, FootnoteDefinition>();
@@ -1111,7 +1115,11 @@ function buildDecorations(
 
             if (endLine > startLine) {
               const lastLine = state.doc.line(endLine);
+              const isClosingFenceLine = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*$/.test(
+                lastLine.text
+              );
               if (
+                isClosingFenceLine &&
                 !selectionIntersects(state, lastLine.from, lastLine.to) &&
                 lastLine.to > lastLine.from
               ) {

@@ -466,6 +466,7 @@ function renderInlineDomSlice(
       link.textContent = token.displayText;
       if (options.onOpenWikilink) {
         link.addEventListener('mousedown', (event) => {
+          if (event.button !== 0 || event.altKey) return;
           event.preventDefault();
           event.stopPropagation();
           options.onOpenWikilink?.(token.target);

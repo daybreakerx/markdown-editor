@@ -163,4 +163,45 @@ describe('v0.2.1 React integration', () => {
     expect(callout?.querySelectorAll('ul.dme-list li').length).toBe(2);
     expect(callout?.querySelector('table.cm-lp-table')).not.toBeNull();
   });
+
+  it('navigates [[#Heading]] and [[#^block-id]] inside Table and Callout widgets in Live Preview without onOpenWikilink', () => {
+    const md = [
+      'Top line',
+      '',
+      '| Link |',
+      '| ---- |',
+      '| [[#Target Heading]] |',
+      '',
+      '> [!note] Links',
+      '> Jump to [[#^blk-target]]',
+      '',
+      '## Target Heading',
+      '',
+      'Target block line. ^blk-target',
+    ].join('\n');
+
+    const onVisibleLineChange = vi.fn();
+    const { container } = render(
+      <ObsidianMarkdownEditor
+        value={md}
+        onChange={() => {}}
+        mode="live"
+        onVisibleLineChange={onVisibleLineChange}
+      />,
+    );
+
+    const tableLink = container.querySelector(
+      '.cm-lp-block-shell-table [data-wikilink="#Target Heading"]',
+    ) as HTMLElement | null;
+    expect(tableLink).not.toBeNull();
+    fireEvent.mouseDown(tableLink!, { button: 0 });
+    expect(onVisibleLineChange).toHaveBeenCalledWith(10);
+
+    const calloutLink = container.querySelector(
+      '.cm-lp-block-shell-callout [data-wikilink="#^blk-target"]',
+    ) as HTMLElement | null;
+    expect(calloutLink).not.toBeNull();
+    fireEvent.mouseDown(calloutLink!, { button: 0 });
+    expect(onVisibleLineChange).toHaveBeenCalledWith(12);
+  });
 });
