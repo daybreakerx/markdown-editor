@@ -209,12 +209,14 @@ interface ReadingMermaidBlockProps {
   source: string;
   labels: Required<EditorLabels>;
   sourceLine?: number;
+  sourceLineEnd?: number;
 }
 
 function ReadingMermaidBlock({
   source,
   labels,
   sourceLine,
+  sourceLineEnd,
 }: ReadingMermaidBlockProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(
@@ -262,6 +264,7 @@ function ReadingMermaidBlock({
             : ''
       }`}
       data-source-line={sourceLine}
+      data-source-line-end={sourceLineEnd}
     >
       {status === 'loading' ? (
         <div className="dme-mermaid-loading">{labels.mermaidLoading}</div>
@@ -295,6 +298,7 @@ interface ReadingMathProps {
   tex: string;
   labels: Required<EditorLabels>;
   sourceLine?: number;
+  sourceLineEnd?: number;
 }
 
 function ReadingInlineMath({ tex, labels }: ReadingMathProps) {
@@ -331,7 +335,12 @@ function ReadingInlineMath({ tex, labels }: ReadingMathProps) {
   );
 }
 
-function ReadingMathBlock({ tex, labels, sourceLine }: ReadingMathProps) {
+function ReadingMathBlock({
+  tex,
+  labels,
+  sourceLine,
+  sourceLineEnd,
+}: ReadingMathProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(
     'loading'
@@ -358,6 +367,7 @@ function ReadingMathBlock({ tex, labels, sourceLine }: ReadingMathProps) {
     <div
       className={`dme-math-block${status === 'error' ? ' is-error' : ''}`}
       data-source-line={sourceLine}
+      data-source-line-end={sourceLineEnd}
     >
       {status === 'loading' ? (
         <code className="dme-math-fallback">{tex}</code>
@@ -382,6 +392,7 @@ interface ReadingCodeBlockProps {
   labels: Required<EditorLabels>;
   enableHighlight: boolean;
   sourceLine?: number;
+  sourceLineEnd?: number;
 }
 
 function ReadingCodeBlock({
@@ -390,6 +401,7 @@ function ReadingCodeBlock({
   labels,
   enableHighlight,
   sourceLine,
+  sourceLineEnd,
 }: ReadingCodeBlockProps) {
   const [parser, setParser] = useState<Parser | null>(() => {
     if (!enableHighlight || !language) return null;
@@ -435,7 +447,11 @@ function ReadingCodeBlock({
   };
 
   return (
-    <div className="dme-code-block-wrap" data-source-line={sourceLine}>
+    <div
+      className="dme-code-block-wrap"
+      data-source-line={sourceLine}
+      data-source-line-end={sourceLineEnd}
+    >
       <div className="dme-code-block-header">
         {language ? (
           <span className="dme-code-lang">{language}</span>
@@ -480,6 +496,7 @@ interface ReadingCalloutProps {
   bodyContent: ReactNode;
   labels: Required<EditorLabels>;
   sourceLine?: number;
+  sourceLineEnd?: number;
 }
 
 function CalloutIconSvg({ type }: { type: CalloutType }) {
@@ -508,6 +525,7 @@ function ReadingCallout({
   bodyContent,
   labels,
   sourceLine,
+  sourceLineEnd,
 }: ReadingCalloutProps) {
   const collapsible = header.fold !== null;
   const [collapsed, setCollapsed] = useState(header.fold === '-');
@@ -545,6 +563,7 @@ function ReadingCallout({
       }`}
       data-callout={header.normalizedType}
       data-source-line={sourceLine}
+      data-source-line-end={sourceLineEnd}
     >
       {collapsible ? (
         <button
@@ -572,6 +591,7 @@ function ReadingCallout({
 
 interface ReadingFrontmatterCardProps {
   properties: FrontmatterProperty[];
+  endLine?: number;
   labels: Required<EditorLabels>;
   onOpenWikilink?: (target: string) => void;
 }
@@ -614,6 +634,7 @@ function renderFrontmatterStringWithWikilinks(
 
 function ReadingFrontmatterCard({
   properties,
+  endLine,
   labels,
   onOpenWikilink,
 }: ReadingFrontmatterCardProps) {
@@ -622,6 +643,7 @@ function ReadingFrontmatterCard({
       className="dme-frontmatter-card"
       aria-label={labels.frontmatterTitle}
       data-source-line={1}
+      data-source-line-end={endLine}
     >
       <div className="dme-frontmatter-head">
         <span className="dme-frontmatter-title">{labels.frontmatterTitle}</span>
@@ -796,6 +818,7 @@ interface RenderContext {
   fullMarkdown: string;
   lineStarts: readonly number[];
   lineOffset: number;
+  attachSourceLines: boolean;
   labels: Required<EditorLabels>;
   features: Required<EditorFeatures>;
   allowSvgImages: boolean;
@@ -813,6 +836,16 @@ interface RenderContext {
 
 function getSourceLine(ctx: RenderContext, offset: number): number {
   return ctx.lineOffset + offsetToLineNumber(ctx.lineStarts, offset);
+}
+
+function getSourceLineEnd(
+  ctx: RenderContext,
+  from: number,
+  to: number
+): number {
+  const start = getSourceLine(ctx, from);
+  const endOffset = to > from ? to - 1 : from;
+  return Math.max(start, getSourceLine(ctx, endOffset));
 }
 
 function getDirectChildren(node: SyntaxNode): SyntaxNode[] {
@@ -1304,7 +1337,8 @@ function renderHeading(
   level: 1 | 2 | 3 | 4 | 5 | 6,
   ctx: RenderContext,
   key: string,
-  sourceLine?: number
+  sourceLine?: number,
+  sourceLineEnd?: number
 ): ReactNode {
   const children = getDirectChildren(node);
   let contentFrom = node.from;
@@ -1364,37 +1398,67 @@ function renderHeading(
   switch (level) {
     case 1:
       return (
-        <h1 key={key} className={className} data-source-line={sourceLine}>
+        <h1
+          key={key}
+          className={className}
+          data-source-line={sourceLine}
+          data-source-line-end={sourceLineEnd}
+        >
           {content}
         </h1>
       );
     case 2:
       return (
-        <h2 key={key} className={className} data-source-line={sourceLine}>
+        <h2
+          key={key}
+          className={className}
+          data-source-line={sourceLine}
+          data-source-line-end={sourceLineEnd}
+        >
           {content}
         </h2>
       );
     case 3:
       return (
-        <h3 key={key} className={className} data-source-line={sourceLine}>
+        <h3
+          key={key}
+          className={className}
+          data-source-line={sourceLine}
+          data-source-line-end={sourceLineEnd}
+        >
           {content}
         </h3>
       );
     case 4:
       return (
-        <h4 key={key} className={className} data-source-line={sourceLine}>
+        <h4
+          key={key}
+          className={className}
+          data-source-line={sourceLine}
+          data-source-line-end={sourceLineEnd}
+        >
           {content}
         </h4>
       );
     case 5:
       return (
-        <h5 key={key} className={className} data-source-line={sourceLine}>
+        <h5
+          key={key}
+          className={className}
+          data-source-line={sourceLine}
+          data-source-line-end={sourceLineEnd}
+        >
           {content}
         </h5>
       );
     default:
       return (
-        <h6 key={key} className={className} data-source-line={sourceLine}>
+        <h6
+          key={key}
+          className={className}
+          data-source-line={sourceLine}
+          data-source-line-end={sourceLineEnd}
+        >
           {content}
         </h6>
       );
@@ -1406,6 +1470,12 @@ function renderListItem(
   ctx: RenderContext,
   key: string
 ): ReactNode {
+  const itemSourceLine = ctx.attachSourceLines
+    ? getSourceLine(ctx, itemNode.from)
+    : undefined;
+  const itemSourceLineEnd = ctx.attachSourceLines
+    ? getSourceLineEnd(ctx, itemNode.from, itemNode.to)
+    : undefined;
   const children = getDirectChildren(itemNode).filter(
     (c) => c.name !== 'ListMark'
   );
@@ -1466,11 +1536,14 @@ function renderListItem(
 
     const interactive = Boolean(ctx.onToggleTask);
 
+    const nestedCtx: RenderContext = { ...ctx, attachSourceLines: false };
     return (
       <li
         key={key}
         className={`dme-task-item${checked ? ' is-done' : ''}`}
         data-task-index={taskIndex}
+        data-source-line={itemSourceLine}
+        data-source-line-end={itemSourceLineEnd}
       >
         <div className="dme-task-row">
           <input
@@ -1489,7 +1562,7 @@ function renderListItem(
           </span>
         </div>
         {remainingBlocks.length > 0
-          ? renderBlockList(remainingBlocks, ctx, `${key}-sub`, false)
+          ? renderBlockList(remainingBlocks, nestedCtx, `${key}-sub`, false)
           : null}
       </li>
     );
@@ -1498,15 +1571,26 @@ function renderListItem(
   if (children.length === 1 && children[0]?.name === 'Paragraph') {
     const p = children[0];
     return (
-      <li key={key} className="dme-list-item">
+      <li
+        key={key}
+        className="dme-list-item"
+        data-source-line={itemSourceLine}
+        data-source-line-end={itemSourceLineEnd}
+      >
         {renderInlineRange(p.from, p.to, getDirectChildren(p), ctx, `${key}-p`)}
       </li>
     );
   }
 
+  const nestedCtx: RenderContext = { ...ctx, attachSourceLines: false };
   return (
-    <li key={key} className="dme-list-item">
-      {renderBlockList(children, ctx, `${key}-b`, false)}
+    <li
+      key={key}
+      className="dme-list-item"
+      data-source-line={itemSourceLine}
+      data-source-line-end={itemSourceLineEnd}
+    >
+      {renderBlockList(children, nestedCtx, `${key}-b`, false)}
     </li>
   );
 }
@@ -1515,7 +1599,8 @@ function renderTable(
   tableNode: SyntaxNode,
   ctx: RenderContext,
   key: string,
-  sourceLine?: number
+  sourceLine?: number,
+  sourceLineEnd?: number
 ): ReactNode {
   const children = getDirectChildren(tableNode);
   const headerNode = children.find((c) => c.name === 'TableHeader');
@@ -1557,17 +1642,45 @@ function renderTable(
   };
 
   return (
-    <div key={key} className="dme-table-wrap" data-source-line={sourceLine}>
+    <div
+      key={key}
+      className="dme-table-wrap"
+      data-source-line={sourceLine}
+      data-source-line-end={sourceLineEnd}
+    >
       <table className="dme-table">
         {headerNode ? (
           <thead>
-            <tr>{renderCells(headerNode, 'th', `${key}-h`)}</tr>
+            <tr
+              data-source-line={
+                ctx.attachSourceLines
+                  ? getSourceLine(ctx, headerNode.from)
+                  : undefined
+              }
+              data-source-line-end={
+                ctx.attachSourceLines
+                  ? getSourceLineEnd(ctx, headerNode.from, headerNode.to)
+                  : undefined
+              }
+            >
+              {renderCells(headerNode, 'th', `${key}-h`)}
+            </tr>
           </thead>
         ) : null}
         {rowNodes.length > 0 ? (
           <tbody>
             {rowNodes.map((row, idx) => (
-              <tr key={`${key}-r${idx}`}>
+              <tr
+                key={`${key}-r${idx}`}
+                data-source-line={
+                  ctx.attachSourceLines ? getSourceLine(ctx, row.from) : undefined
+                }
+                data-source-line-end={
+                  ctx.attachSourceLines
+                    ? getSourceLineEnd(ctx, row.from, row.to)
+                    : undefined
+                }
+              >
                 {renderCells(row, 'td', `${key}-r${idx}`)}
               </tr>
             ))}
@@ -1593,7 +1706,14 @@ function renderBlockNode(
   isTopLevel: boolean
 ): ReactNode {
   const name = node.name;
-  const sourceLine = isTopLevel ? getSourceLine(ctx, node.from) : undefined;
+  const sourceLine =
+    isTopLevel && ctx.attachSourceLines
+      ? getSourceLine(ctx, node.from)
+      : undefined;
+  const sourceLineEnd =
+    isTopLevel && ctx.attachSourceLines
+      ? getSourceLineEnd(ctx, node.from, node.to)
+      : undefined;
 
   if (name.startsWith('ATXHeading')) {
     const rawLevel = Number.parseInt(name.slice('ATXHeading'.length), 10);
@@ -1604,13 +1724,13 @@ function renderBlockNode(
       | 4
       | 5
       | 6;
-    return renderHeading(node, level, ctx, key, sourceLine);
+    return renderHeading(node, level, ctx, key, sourceLine, sourceLineEnd);
   }
 
   if (name === 'SetextHeading1')
-    return renderHeading(node, 1, ctx, key, sourceLine);
+    return renderHeading(node, 1, ctx, key, sourceLine, sourceLineEnd);
   if (name === 'SetextHeading2')
-    return renderHeading(node, 2, ctx, key, sourceLine);
+    return renderHeading(node, 2, ctx, key, sourceLine, sourceLineEnd);
 
   if (name === 'Paragraph') {
     if (ctx.features.math) {
@@ -1623,12 +1743,18 @@ function renderBlockNode(
             tex={blockTex}
             labels={ctx.labels}
             sourceLine={sourceLine}
+            sourceLineEnd={sourceLineEnd}
           />
         );
       }
     }
     return (
-      <p key={key} className="dme-paragraph" data-source-line={sourceLine}>
+      <p
+        key={key}
+        className="dme-paragraph"
+        data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
+      >
         {renderInlineRange(
           node.from,
           node.to,
@@ -1652,6 +1778,7 @@ function renderBlockNode(
         key={key}
         className={isTaskList ? 'dme-list dme-task-list' : 'dme-list'}
         data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
       >
         {items.map((item, idx) => renderListItem(item, ctx, `${key}-li${idx}`))}
       </ul>
@@ -1672,6 +1799,7 @@ function renderBlockNode(
           Number.isFinite(startNum) && startNum !== 1 ? startNum : undefined
         }
         data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
       >
         {items.map((item, idx) => renderListItem(item, ctx, `${key}-li${idx}`))}
       </ol>
@@ -1691,6 +1819,7 @@ function renderBlockNode(
           source: parsedCallout.header.title,
           lineStarts: buildLineStarts(parsedCallout.header.title),
           lineOffset: 0,
+          attachSourceLines: false,
           footnoteDefRanges: [],
         };
         const titleFirst = titleTree.topNode.firstChild;
@@ -1712,6 +1841,7 @@ function renderBlockNode(
             source: parsedCallout.bodyMarkdown,
             lineStarts: buildLineStarts(parsedCallout.bodyMarkdown),
             lineOffset: 0,
+            attachSourceLines: false,
             footnoteDefRanges: [],
           };
           bodyContent = renderBlockList(
@@ -1730,6 +1860,7 @@ function renderBlockNode(
             bodyContent={bodyContent}
             labels={ctx.labels}
             sourceLine={sourceLine}
+            sourceLineEnd={sourceLineEnd}
           />
         );
       }
@@ -1738,9 +1869,15 @@ function renderBlockNode(
     const innerBlocks = getDirectChildren(node).filter(
       (c) => c.name !== 'QuoteMark'
     );
+    const quoteInnerCtx: RenderContext = { ...ctx, attachSourceLines: false };
     return (
-      <blockquote key={key} className="dme-quote" data-source-line={sourceLine}>
-        {renderBlockList(innerBlocks, ctx, `${key}-q`, false)}
+      <blockquote
+        key={key}
+        className="dme-quote"
+        data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
+      >
+        {renderBlockList(innerBlocks, quoteInnerCtx, `${key}-q`, false)}
       </blockquote>
     );
   }
@@ -1752,6 +1889,7 @@ function renderBlockNode(
         className="dme-hr"
         aria-label={ctx.labels.hrAria}
         data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
       />
     );
   }
@@ -1773,6 +1911,7 @@ function renderBlockNode(
           source={code}
           labels={ctx.labels}
           sourceLine={sourceLine}
+          sourceLineEnd={sourceLineEnd}
         />
       );
     }
@@ -1785,6 +1924,7 @@ function renderBlockNode(
         labels={ctx.labels}
         enableHighlight={ctx.features.codeHighlight}
         sourceLine={sourceLine}
+        sourceLineEnd={sourceLineEnd}
       />
     );
   }
@@ -1796,20 +1936,30 @@ function renderBlockNode(
       .map((line) => line.replace(/^(?: {4}|\t)/, ''))
       .join('\n');
     return (
-      <pre key={key} className="dme-code-block" data-source-line={sourceLine}>
+      <pre
+        key={key}
+        className="dme-code-block"
+        data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
+      >
         <code>{dedented}</code>
       </pre>
     );
   }
 
   if (name === 'Table') {
-    return renderTable(node, ctx, key, sourceLine);
+    return renderTable(node, ctx, key, sourceLine, sourceLineEnd);
   }
 
   if (name === 'HTMLBlock') {
     const raw = ctx.source.slice(node.from, node.to);
     return (
-      <pre key={key} className="dme-html-text" data-source-line={sourceLine}>
+      <pre
+        key={key}
+        className="dme-html-text"
+        data-source-line={sourceLine}
+        data-source-line-end={sourceLineEnd}
+      >
         {raw}
       </pre>
     );
@@ -1822,7 +1972,12 @@ function renderBlockNode(
   const fallback = ctx.source.slice(node.from, node.to).trim();
   if (!fallback) return null;
   return (
-    <p key={key} className="dme-paragraph" data-source-line={sourceLine}>
+    <p
+      key={key}
+      className="dme-paragraph"
+      data-source-line={sourceLine}
+      data-source-line-end={sourceLineEnd}
+    >
       {fallback}
     </p>
   );
@@ -1871,7 +2026,14 @@ function renderBlockList(
             <p
               key={`${keyPrefix}-${idx}-${node.from}`}
               className="dme-paragraph"
-              data-source-line={getSourceLine(ctx, node.from)}
+              data-source-line={
+                ctx.attachSourceLines ? getSourceLine(ctx, node.from) : undefined
+              }
+              data-source-line-end={
+                ctx.attachSourceLines
+                  ? getSourceLineEnd(ctx, node.from, trimTo)
+                  : undefined
+              }
             >
               {renderInlineRange(
                 node.from,
@@ -1895,15 +2057,21 @@ function renderBlockList(
         if (!emittedMathIndices.has(mathIdx)) {
           emittedMathIndices.add(mathIdx);
           const match = blockMathMatches[mathIdx]!;
-          const sourceLine = isTopLevel
-            ? getSourceLine(ctx, match.from)
-            : undefined;
+          const sourceLine =
+            isTopLevel && ctx.attachSourceLines
+              ? getSourceLine(ctx, match.from)
+              : undefined;
+          const sourceLineEnd =
+            isTopLevel && ctx.attachSourceLines
+              ? getSourceLineEnd(ctx, match.from, match.to)
+              : undefined;
           output.push(
             <ReadingMathBlock
               key={`${keyPrefix}-math-${mathIdx}-${match.from}`}
               tex={match.tex}
               labels={ctx.labels}
               sourceLine={sourceLine}
+              sourceLineEnd={sourceLineEnd}
             />
           );
         }
@@ -1931,6 +2099,7 @@ function renderFootnoteDefinitionInline(
     source: content,
     lineStarts: buildLineStarts(content),
     lineOffset: 0,
+    attachSourceLines: false,
     footnoteDefRanges: [],
   };
   const blocks = getDirectChildren(subTree.topNode);
@@ -2006,6 +2175,7 @@ export const MarkdownReadingView = forwardRef<
     for (let i = 0; i < bodyOffset; i += 1) {
       if (normalized[i] === '\n') lineOffset += 1;
     }
+    const frontmatterEndLine = frontmatter ? Math.max(1, lineOffset) : 0;
     const rawBody = normalized.slice(bodyOffset);
     const body = stripObsidianCommentsPreservingLines(rawBody, 0);
     const lineStarts = buildLineStarts(body);
@@ -2015,6 +2185,7 @@ export const MarkdownReadingView = forwardRef<
     const fullMarkdown = normalized.slice(0, bodyOffset) + body;
     return {
       frontmatter,
+      frontmatterEndLine,
       body,
       fullMarkdown,
       lineStarts,
@@ -2050,6 +2221,7 @@ export const MarkdownReadingView = forwardRef<
     fullMarkdown: parsed.fullMarkdown,
     lineStarts: parsed.lineStarts,
     lineOffset: parsed.lineOffset,
+    attachSourceLines: true,
     labels: resolvedLabels,
     features: resolvedFeatures,
     allowSvgImages,
@@ -2083,6 +2255,7 @@ export const MarkdownReadingView = forwardRef<
       {parsed.frontmatter ? (
         <ReadingFrontmatterCard
           properties={parsed.frontmatter.properties}
+          endLine={parsed.frontmatterEndLine}
           labels={resolvedLabels}
           onOpenWikilink={onOpenWikilink}
         />
@@ -2105,7 +2278,7 @@ export const MarkdownReadingView = forwardRef<
                     id={`dme-fn-${safeId}`}
                     className="dme-footnote-item"
                     data-footnote-id={def.id}
-                    data-source-line={defSourceLine}
+                    data-footnote-source-line={defSourceLine}
                   >
                     <span className="dme-footnote-content">
                       {renderFootnoteDefinitionInline(

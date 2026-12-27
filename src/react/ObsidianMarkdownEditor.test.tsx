@@ -21,22 +21,39 @@ afterEach(() => {
 });
 
 describe('ObsidianMarkdownEditor', () => {
-  it('switches cleanly between live and reading modes', () => {
+  it('switches cleanly between live and reading modes while keeping EditorView alive', () => {
     const { container, rerender } = render(
       <ObsidianMarkdownEditor value="# Hello World" mode="live" />
     );
 
+    const initialEditorEl = container.querySelector('.cm-editor');
     expect(container.querySelector('.dme-editor')).not.toBeNull();
-    expect(container.querySelector('.cm-editor')).not.toBeNull();
+    expect(initialEditorEl).not.toBeNull();
     expect(container.querySelector('.dme-reading')).toBeNull();
 
     rerender(<ObsidianMarkdownEditor value="# Hello World" mode="reading" />);
 
     expect(container.querySelector('.dme-reading')).not.toBeNull();
     expect(container.querySelector('h1')?.textContent).toBe('Hello World');
-    expect(container.querySelector('.cm-editor')).toBeNull();
+    const hiddenLayer = container.querySelector('.dme-editor');
+    expect(hiddenLayer?.getAttribute('data-hidden')).toBe('true');
+    expect(hiddenLayer?.getAttribute('aria-hidden')).toBe('true');
 
     rerender(<ObsidianMarkdownEditor value="# Hello World" mode="live" />);
+    expect(container.querySelector('.cm-editor')).toBe(initialEditorEl);
+    expect(container.querySelector('.dme-editor')?.getAttribute('data-hidden')).toBe(
+      'false'
+    );
+  });
+
+  it('mounts CodeMirror lazily when initially rendered in reading mode', () => {
+    const { container, rerender } = render(
+      <ObsidianMarkdownEditor value="# Read Only Start" mode="reading" />
+    );
+    expect(container.querySelector('.dme-reading')).not.toBeNull();
+    expect(container.querySelector('.cm-editor')).toBeNull();
+
+    rerender(<ObsidianMarkdownEditor value="# Read Only Start" mode="live" />);
     expect(container.querySelector('.cm-editor')).not.toBeNull();
   });
 

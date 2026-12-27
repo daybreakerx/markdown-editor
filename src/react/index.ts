@@ -15,4 +15,5 @@ export {
   ObsidianMarkdownEditor,
   type ObsidianMarkdownEditorHandle,
   type ObsidianMarkdownEditorProps,
+  type RequestMeasureOptions,
 } from './ObsidianMarkdownEditor';

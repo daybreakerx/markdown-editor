@@ -55,12 +55,109 @@ import {
   type WikilinkCompletionItem,
 } from '../core/wikilinks';
 import { MarkdownReadingView } from './MarkdownReadingView';
+import {
+  anchorDisplayLine,
+  captureLiveScrollAnchor,
+  captureReadingScrollAnchor,
+  computeLiveRestoreScrollTop,
+  computeReadingRestoreScrollTop,
+  findReadingAnchorElement,
+  getLiveScrollContainer,
+  type ScrollAnchor,
+} from './scrollSync';
 
 const externalSyncAnnotation = Annotation.define<boolean>();
 const COMPOSITION_FLUSH_DELAY_MS = 50;
 const COMPOSITION_BLUR_DELAY_MS = 20;
 const MAX_COMPOSITION_FLUSH_RETRIES = 3;
-const READING_LAYOUT_STABILIZE_MS = 700;
+const LAYOUT_STABILIZE_MS = 700;
+const PROGRAMMATIC_SCROLL_GRACE_MS = 160;
+const SMOOTH_JUMP_GRACE_MS = 650;
+const USER_INPUT_RECENCY_MS = 180;
+const VISIBLE_LINE_DEBOUNCE_MS = 80;
+
+interface ScrollMetricsSnapshot {
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+function isLayoutShrinkClamp(
+  prev: ScrollMetricsSnapshot | null,
+  scroller: HTMLElement,
+  lastUserInputAt: number
+): boolean {
+  if (!prev) return false;
+  if (Date.now() - lastUserInputAt <= USER_INPUT_RECENCY_MS) return false;
+  const prevMax = Math.max(0, prev.scrollHeight - prev.clientHeight);
+  const currMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  if (currMax >= prevMax - 1) return false;
+  return scroller.scrollTop >= currMax - 4;
+}
+
+interface ProgrammaticScrollGuard {
+  applying: boolean;
+  active: boolean;
+  expectedTop: number;
+  ignoreAllUntil: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function createProgrammaticScrollGuard(): ProgrammaticScrollGuard {
+  return {
+    applying: false,
+    active: false,
+    expectedTop: 0,
+    ignoreAllUntil: 0,
+    timer: null,
+  };
+}
+
+function clearProgrammaticScrollGuard(guard: ProgrammaticScrollGuard): void {
+  if (guard.timer !== null) {
+    clearTimeout(guard.timer);
+    guard.timer = null;
+  }
+  guard.applying = false;
+  guard.active = false;
+  guard.ignoreAllUntil = 0;
+}
+
+function armProgrammaticScrollGuard(
+  guard: ProgrammaticScrollGuard,
+  actualScrollTop: number,
+  graceMs = PROGRAMMATIC_SCROLL_GRACE_MS,
+  ignoreAll = false
+): void {
+  if (guard.timer !== null) {
+    clearTimeout(guard.timer);
+    guard.timer = null;
+  }
+  guard.active = true;
+  guard.expectedTop = actualScrollTop;
+  guard.ignoreAllUntil = ignoreAll ? Date.now() + graceMs : 0;
+  guard.timer = setTimeout(() => {
+    guard.timer = null;
+    guard.active = false;
+    guard.ignoreAllUntil = 0;
+  }, graceMs);
+}
+
+function shouldIgnoreGuardedScroll(
+  guard: ProgrammaticScrollGuard,
+  currentScrollTop: number
+): boolean {
+  if (guard.applying) return true;
+  if (!guard.active) return false;
+  if (guard.ignoreAllUntil > 0 && Date.now() < guard.ignoreAllUntil) {
+    return true;
+  }
+  if (Math.abs(currentScrollTop - guard.expectedTop) <= 4) {
+    return true;
+  }
+  // Scroll moved meaningfully away from the programmatic target: user scrolled.
+  clearProgrammaticScrollGuard(guard);
+  return false;
+}
 
 function isViewComposing(view: EditorView): boolean {
   return view.composing || view.compositionStarted;
@@ -79,12 +176,17 @@ function getContentEditContext(contentDOM: HTMLElement): EventTarget | null {
   return null;
 }
 
+export interface RequestMeasureOptions {
+  /** Re-anchor scroll position to the shared line/edge anchor after layout recalculation. */
+  preserveScroll?: boolean;
+}
+
 export interface ObsidianMarkdownEditorHandle {
   focus: () => void;
   insertMarkdown: (payload: InsertMarkdownPayload) => void;
   scrollToLine: (lineNumber: number) => void;
   getVisibleTopLine: () => number;
-  requestMeasure: () => void;
+  requestMeasure: (options?: RequestMeasureOptions) => void;
 }
 
 export interface ObsidianMarkdownEditorProps {
@@ -106,128 +208,6 @@ export interface ObsidianMarkdownEditorProps {
   onFoldedHeadingsChange?: (fingerprints: string[]) => void;
   onVisibleLineChange?: (lineNumber: number) => void;
   extraExtensions?: Extension[];
-}
-
-interface ScrollAnchor {
-  line: number;
-  lineOffsetRatio: number;
-  scrollRatio: number;
-}
-
-const VISIBLE_LINE_DEBOUNCE_MS = 80;
-
-function getLiveScrollContainer(
-  view: EditorView,
-  host: HTMLElement | null
-): HTMLElement {
-  const scroller = view.scrollDOM;
-  if (
-    host &&
-    scroller.scrollTop === 0 &&
-    scroller.scrollHeight <= scroller.clientHeight + 1 &&
-    host.scrollTop > 0
-  ) {
-    return host;
-  }
-  return scroller;
-}
-
-function getElementPaddingTop(el: HTMLElement): number {
-  if (typeof getComputedStyle !== 'function') return 0;
-  const parsed = Number.parseFloat(getComputedStyle(el).paddingTop || '0');
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-function captureLiveScrollAnchor(
-  view: EditorView,
-  host: HTMLElement | null
-): ScrollAnchor {
-  const container = getLiveScrollContainer(view, host);
-  const scrollTop = Math.max(0, container.scrollTop);
-  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-  const scrollRatio = maxScroll > 0 ? Math.min(1, scrollTop / maxScroll) : 0;
-
-  let topHeight = scrollTop;
-  const scrollerRect = container.getBoundingClientRect();
-  if (scrollerRect.height > 0 && Number.isFinite(view.documentTop)) {
-    topHeight = Math.max(0, scrollerRect.top - view.documentTop);
-  }
-
-  try {
-    const block = view.lineBlockAtHeight(topHeight);
-    const line = view.state.doc.lineAt(
-      Math.max(0, Math.min(block.from, view.state.doc.length))
-    ).number;
-    const lineOffsetRatio =
-      block.height > 0
-        ? Math.max(0, Math.min(1, (topHeight - block.top) / block.height))
-        : 0;
-    return { line, lineOffsetRatio, scrollRatio };
-  } catch {
-    return { line: 1, lineOffsetRatio: 0, scrollRatio };
-  }
-}
-
-function captureReadingScrollAnchor(container: HTMLElement): ScrollAnchor {
-  const scrollTop = Math.max(0, container.scrollTop);
-  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-  const scrollRatio = maxScroll > 0 ? Math.min(1, scrollTop / maxScroll) : 0;
-
-  const nodes = Array.from(
-    container.querySelectorAll<HTMLElement>('[data-source-line]')
-  );
-  if (nodes.length === 0) {
-    return { line: 1, lineOffsetRatio: 0, scrollRatio };
-  }
-
-  const containerRect = container.getBoundingClientRect();
-  const containerTop = containerRect.top;
-  let bestNode: HTMLElement = nodes[0]!;
-  let bestLine = Number.parseInt(bestNode.dataset.sourceLine ?? '1', 10) || 1;
-  let bestRect = bestNode.getBoundingClientRect();
-
-  for (const el of nodes) {
-    const lineNum = Number.parseInt(el.dataset.sourceLine ?? '', 10);
-    if (!Number.isFinite(lineNum) || lineNum < 1) continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.top <= containerTop + 8) {
-      bestNode = el;
-      bestLine = lineNum;
-      bestRect = rect;
-    } else {
-      break;
-    }
-  }
-
-  const lineOffsetRatio =
-    bestRect.height > 0
-      ? Math.max(0, Math.min(1, (containerTop - bestRect.top) / bestRect.height))
-      : 0;
-
-  return { line: bestLine, lineOffsetRatio, scrollRatio };
-}
-
-function findReadingAnchorElement(
-  container: HTMLElement,
-  targetLine: number
-): HTMLElement | null {
-  const nodes = Array.from(
-    container.querySelectorAll<HTMLElement>('[data-source-line]')
-  );
-  if (nodes.length === 0) return null;
-
-  let bestBefore: HTMLElement | null = null;
-  for (const el of nodes) {
-    const lineNum = Number.parseInt(el.dataset.sourceLine ?? '', 10);
-    if (!Number.isFinite(lineNum)) continue;
-    if (lineNum === targetLine) return el;
-    if (lineNum < targetLine) {
-      bestBefore = el;
-    } else {
-      return bestBefore ?? el;
-    }
-  }
-  return bestBefore ?? nodes[nodes.length - 1] ?? null;
 }
 
 interface CompletionState {
@@ -297,18 +277,53 @@ export const ObsidianMarkdownEditor = forwardRef<
   },
   ref
 ) {
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const editorLayerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const readingRef = useRef<HTMLElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const uploadSeqRef = useRef(0);
-  const lastScrollAnchorRef = useRef<ScrollAnchor | null>(null);
-  const prevModeRef = useRef<EditorMode>(mode);
+  const anchorVersionRef = useRef(0);
+  const sharedAnchorRef = useRef<ScrollAnchor | null>(null);
+  const liveSyncedVersionRef = useRef(0);
+  const readingSyncedVersionRef = useRef(0);
+  const liveLayoutDirtyRef = useRef(false);
+  const liveGuardRef = useRef<ProgrammaticScrollGuard>(
+    createProgrammaticScrollGuard()
+  );
+  const readingGuardRef = useRef<ProgrammaticScrollGuard>(
+    createProgrammaticScrollGuard()
+  );
+  const stopLiveStabilizerRef = useRef<(() => void) | null>(null);
+  const stopReadingStabilizerRef = useRef<(() => void) | null>(null);
+  const liveRestoreRafRef = useRef<number | null>(null);
+  const liveRestoreRefineRafRef = useRef<number | null>(null);
+  const readingRestoreRafRef = useRef<number | null>(null);
+  const lastShellSizeRef = useRef<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const shellWasHiddenRef = useRef(false);
+  const lastLiveMetricsRef = useRef<ScrollMetricsSnapshot | null>(null);
+  const lastReadingMetricsRef = useRef<ScrollMetricsSnapshot | null>(null);
+  const lastLiveUserInputAtRef = useRef(0);
+  const lastReadingUserInputAtRef = useRef(0);
   const lastEmittedVisibleLineRef = useRef<number | null>(null);
   const pendingExternalValueRef = useRef<string | null>(null);
   const editedDuringCompositionRef = useRef(false);
   const inCompositionRef = useRef(false);
   const compositionFlushPendingRef = useRef(false);
   const staleComposingAfterBlurRef = useRef(false);
+
+  // Lazily mount EditorView on first visit to live mode, then keep it alive across mode switches.
+  const [liveMounted, setLiveMounted] = useState<boolean>(
+    () => mode === 'live'
+  );
+  useEffect(() => {
+    if (mode === 'live' && !liveMounted) {
+      setLiveMounted(true);
+    }
+  }, [mode, liveMounted]);
 
   const readOnlyCompartmentRef = useRef(new Compartment());
   const placeholderCompartmentRef = useRef(new Compartment());
@@ -372,47 +387,367 @@ export const ObsidianMarkdownEditor = forwardRef<
   const [completion, setCompletion] = useState<CompletionState | null>(null);
   const [editorFocused, setEditorFocused] = useState(false);
 
-  const scrollToLineImpl = useCallback((lineNumber: number) => {
-    const safeLine = Math.max(1, Math.floor(lineNumber || 1));
-    if (modeRef.current === 'live') {
+  const cancelLiveRestore = useCallback(() => {
+    if (liveRestoreRafRef.current !== null) {
+      cancelAnimationFrame(liveRestoreRafRef.current);
+      liveRestoreRafRef.current = null;
+    }
+    if (liveRestoreRefineRafRef.current !== null) {
+      cancelAnimationFrame(liveRestoreRefineRafRef.current);
+      liveRestoreRefineRafRef.current = null;
+    }
+    stopLiveStabilizerRef.current?.();
+    stopLiveStabilizerRef.current = null;
+  }, []);
+
+  const cancelReadingRestore = useCallback(() => {
+    if (readingRestoreRafRef.current !== null) {
+      cancelAnimationFrame(readingRestoreRafRef.current);
+      readingRestoreRafRef.current = null;
+    }
+    stopReadingStabilizerRef.current?.();
+    stopReadingStabilizerRef.current = null;
+  }, []);
+
+  const applyLiveAnchorNow = useCallback(
+    (view: EditorView, anchor: ScrollAnchor, allowScrollIntoView: boolean) => {
+      const host = hostRef.current;
+      const scroller = getLiveScrollContainer(view, host);
+      const guard = liveGuardRef.current;
+      let usedScrollIntoView = false;
+      guard.applying = true;
+      try {
+        if (anchor.edge === 'top') {
+          scroller.scrollTop = 0;
+        } else if (anchor.edge === 'bottom') {
+          const maxScroll = Math.max(
+            0,
+            scroller.scrollHeight - scroller.clientHeight
+          );
+          if (maxScroll > 0) {
+            scroller.scrollTop = scroller.scrollHeight;
+          }
+        } else {
+          const clampedLine = Math.max(
+            1,
+            Math.min(Math.floor(anchor.exactLine), view.state.doc.lines)
+          );
+          const line = view.state.doc.line(clampedLine);
+          const outsideViewport =
+            line.from < view.viewport.from || line.from > view.viewport.to;
+          if (allowScrollIntoView && outsideViewport) {
+            usedScrollIntoView = true;
+            view.dispatch({
+              effects: EditorView.scrollIntoView(line.from, {
+                y: 'start',
+                yMargin: 0,
+              }),
+            });
+          } else {
+            const targetTop = computeLiveRestoreScrollTop(view, host, anchor);
+            if (targetTop !== null) {
+              scroller.scrollTop = targetTop;
+            } else if (allowScrollIntoView) {
+              usedScrollIntoView = true;
+              view.dispatch({
+                effects: EditorView.scrollIntoView(line.from, {
+                  y: 'start',
+                  yMargin: 0,
+                }),
+              });
+            }
+          }
+        }
+      } finally {
+        guard.applying = false;
+        // EditorView.scrollIntoView updates scrollTop asynchronously on CM6's measure RAF,
+        // so ignore all scroll events during that brief window until the refinement RAF sets scrollTop directly.
+        armProgrammaticScrollGuard(
+          guard,
+          scroller.scrollTop,
+          PROGRAMMATIC_SCROLL_GRACE_MS,
+          usedScrollIntoView
+        );
+        lastLiveMetricsRef.current = {
+          scrollHeight: scroller.scrollHeight,
+          clientHeight: scroller.clientHeight,
+        };
+      }
+    },
+    []
+  );
+
+  const scheduleLiveRestore = useCallback(
+    (anchor: ScrollAnchor, withStabilizer: boolean) => {
+      cancelLiveRestore();
       const view = viewRef.current;
       if (!view) return;
-      const clamped = Math.min(safeLine, view.state.doc.lines);
-      const line = view.state.doc.line(clamped);
-      view.dispatch({
-        ...(view.state.readOnly ? {} : { selection: { anchor: line.from } }),
-        effects: EditorView.scrollIntoView(line.from, {
-          y: 'start',
-          yMargin: 12,
-        }),
+      const displayLine = anchorDisplayLine(anchor);
+      if (lastEmittedVisibleLineRef.current !== displayLine) {
+        lastEmittedVisibleLineRef.current = displayLine;
+        onVisibleLineChangeRef.current?.(displayLine);
+      }
+      liveRestoreRafRef.current = requestAnimationFrame(() => {
+        liveRestoreRafRef.current = null;
+        const activeView = viewRef.current;
+        if (!activeView || modeRef.current !== 'live') return;
+        activeView.requestMeasure();
+        applyLiveAnchorNow(activeView, anchor, true);
+        liveSyncedVersionRef.current = anchor.version;
+        liveLayoutDirtyRef.current = false;
+
+        liveRestoreRefineRafRef.current = requestAnimationFrame(() => {
+          liveRestoreRefineRafRef.current = null;
+          const refinedView = viewRef.current;
+          if (!refinedView || modeRef.current !== 'live') return;
+          applyLiveAnchorNow(refinedView, anchor, false);
+          liveSyncedVersionRef.current = anchor.version;
+          liveLayoutDirtyRef.current = false;
+
+          if (!withStabilizer || typeof ResizeObserver === 'undefined') {
+            return;
+          }
+          const scroller = getLiveScrollContainer(refinedView, hostRef.current);
+          let observer: ResizeObserver | null = null;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const disconnect = () => {
+            observer?.disconnect();
+            observer = null;
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            scroller.removeEventListener('wheel', disconnect);
+            scroller.removeEventListener('pointerdown', disconnect);
+            scroller.removeEventListener('touchstart', disconnect);
+            scroller.removeEventListener('keydown', disconnect);
+            if (stopLiveStabilizerRef.current === disconnect) {
+              stopLiveStabilizerRef.current = null;
+            }
+          };
+          stopLiveStabilizerRef.current = disconnect;
+
+          observer = new ResizeObserver(() => {
+            const currentView = viewRef.current;
+            if (!currentView || modeRef.current !== 'live') {
+              disconnect();
+              return;
+            }
+            applyLiveAnchorNow(currentView, anchor, false);
+          });
+          observer.observe(refinedView.contentDOM);
+          scroller.addEventListener('wheel', disconnect, { passive: true });
+          scroller.addEventListener('pointerdown', disconnect, {
+            passive: true,
+          });
+          scroller.addEventListener('touchstart', disconnect, {
+            passive: true,
+          });
+          scroller.addEventListener('keydown', disconnect);
+          timer = setTimeout(disconnect, LAYOUT_STABILIZE_MS);
+        });
       });
-      lastScrollAnchorRef.current = {
-        line: clamped,
-        lineOffsetRatio: 0,
+    },
+    [applyLiveAnchorNow, cancelLiveRestore]
+  );
+
+  const applyReadingAnchorNow = useCallback(
+    (container: HTMLElement, anchor: ScrollAnchor) => {
+      const guard = readingGuardRef.current;
+      guard.applying = true;
+      try {
+        const targetTop = computeReadingRestoreScrollTop(container, anchor);
+        if (targetTop !== null) {
+          container.scrollTop = targetTop;
+        } else {
+          const targetEl = findReadingAnchorElement(
+            container,
+            anchorDisplayLine(anchor)
+          );
+          if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+            targetEl.scrollIntoView({ block: 'start' });
+          }
+        }
+      } finally {
+        guard.applying = false;
+        armProgrammaticScrollGuard(guard, container.scrollTop);
+        lastReadingMetricsRef.current = {
+          scrollHeight: container.scrollHeight,
+          clientHeight: container.clientHeight,
+        };
+      }
+    },
+    []
+  );
+
+  const scheduleReadingRestore = useCallback(
+    (anchor: ScrollAnchor, withStabilizer: boolean) => {
+      cancelReadingRestore();
+      const container = readingRef.current;
+      if (!container) return;
+      const displayLine = anchorDisplayLine(anchor);
+      if (lastEmittedVisibleLineRef.current !== displayLine) {
+        lastEmittedVisibleLineRef.current = displayLine;
+        onVisibleLineChangeRef.current?.(displayLine);
+      }
+      readingRestoreRafRef.current = requestAnimationFrame(() => {
+        readingRestoreRafRef.current = null;
+        const activeContainer = readingRef.current;
+        if (!activeContainer || modeRef.current !== 'reading') return;
+        applyReadingAnchorNow(activeContainer, anchor);
+        readingSyncedVersionRef.current = anchor.version;
+
+        if (!withStabilizer || typeof ResizeObserver === 'undefined') {
+          return;
+        }
+        const readingBody =
+          activeContainer.querySelector<HTMLElement>('.dme-reading-body');
+        if (!readingBody) return;
+
+        let observer: ResizeObserver | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const disconnect = () => {
+          observer?.disconnect();
+          observer = null;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          activeContainer.removeEventListener('wheel', disconnect);
+          activeContainer.removeEventListener('pointerdown', disconnect);
+          activeContainer.removeEventListener('touchstart', disconnect);
+          activeContainer.removeEventListener('keydown', disconnect);
+          if (stopReadingStabilizerRef.current === disconnect) {
+            stopReadingStabilizerRef.current = null;
+          }
+        };
+        stopReadingStabilizerRef.current = disconnect;
+
+        observer = new ResizeObserver(() => {
+          const cur = readingRef.current;
+          if (!cur || modeRef.current !== 'reading') {
+            disconnect();
+            return;
+          }
+          applyReadingAnchorNow(cur, anchor);
+        });
+        observer.observe(readingBody);
+        activeContainer.addEventListener('wheel', disconnect, {
+          passive: true,
+        });
+        activeContainer.addEventListener('pointerdown', disconnect, {
+          passive: true,
+        });
+        activeContainer.addEventListener('touchstart', disconnect, {
+          passive: true,
+        });
+        activeContainer.addEventListener('keydown', disconnect);
+        timer = setTimeout(disconnect, LAYOUT_STABILIZE_MS);
+      });
+    },
+    [applyReadingAnchorNow, cancelReadingRestore]
+  );
+
+  const scrollToLineImpl = useCallback(
+    (lineNumber: number) => {
+      const safeLine = Math.max(1, Math.floor(lineNumber || 1));
+      const nextVersion = anchorVersionRef.current + 1;
+      anchorVersionRef.current = nextVersion;
+
+      if (modeRef.current === 'live') {
+        cancelLiveRestore();
+        const view = viewRef.current;
+        if (!view) {
+          sharedAnchorRef.current = {
+            exactLine: safeLine,
+            edge: safeLine === 1 ? 'top' : 'none',
+            version: nextVersion,
+            source: 'jump',
+            scrollRatio: 0,
+          };
+          return;
+        }
+        const clamped = Math.min(safeLine, view.state.doc.lines);
+        const line = view.state.doc.line(clamped);
+        const scroller = getLiveScrollContainer(view, hostRef.current);
+        const guard = liveGuardRef.current;
+        guard.applying = true;
+        try {
+          view.dispatch({
+            ...(view.state.readOnly
+              ? {}
+              : { selection: { anchor: line.from } }),
+            effects: EditorView.scrollIntoView(line.from, {
+              y: 'start',
+              yMargin: 12,
+            }),
+          });
+        } finally {
+          guard.applying = false;
+          armProgrammaticScrollGuard(
+            guard,
+            scroller.scrollTop,
+            PROGRAMMATIC_SCROLL_GRACE_MS,
+            true
+          );
+        }
+        sharedAnchorRef.current = {
+          exactLine: clamped,
+          edge: clamped === 1 ? 'top' : 'none',
+          version: nextVersion,
+          source: 'jump',
+          scrollRatio: 0,
+        };
+        liveSyncedVersionRef.current = nextVersion;
+        liveLayoutDirtyRef.current = false;
+        if (lastEmittedVisibleLineRef.current !== clamped) {
+          lastEmittedVisibleLineRef.current = clamped;
+          onVisibleLineChangeRef.current?.(clamped);
+        }
+        return;
+      }
+
+      cancelReadingRestore();
+      const readingEl = readingRef.current;
+      sharedAnchorRef.current = {
+        exactLine: safeLine,
+        edge: safeLine === 1 ? 'top' : 'none',
+        version: nextVersion,
+        source: 'jump',
         scrollRatio: 0,
       };
-      if (lastEmittedVisibleLineRef.current !== clamped) {
-        lastEmittedVisibleLineRef.current = clamped;
-        onVisibleLineChangeRef.current?.(clamped);
+      readingSyncedVersionRef.current = nextVersion;
+      if (readingEl) {
+        const target = findReadingAnchorElement(readingEl, safeLine);
+        const guard = readingGuardRef.current;
+        guard.applying = true;
+        try {
+          if (target && typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else {
+            const top = computeReadingRestoreScrollTop(
+              readingEl,
+              sharedAnchorRef.current
+            );
+            if (top !== null) readingEl.scrollTop = top;
+          }
+        } finally {
+          guard.applying = false;
+          armProgrammaticScrollGuard(
+            guard,
+            readingEl.scrollTop,
+            SMOOTH_JUMP_GRACE_MS,
+            true
+          );
+        }
       }
-      return;
-    }
-    const readingEl = readingRef.current;
-    if (!readingEl) return;
-    const target = findReadingAnchorElement(readingEl, safeLine);
-    if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-    lastScrollAnchorRef.current = {
-      line: safeLine,
-      lineOffsetRatio: 0,
-      scrollRatio: 0,
-    };
-    if (lastEmittedVisibleLineRef.current !== safeLine) {
-      lastEmittedVisibleLineRef.current = safeLine;
-      onVisibleLineChangeRef.current?.(safeLine);
-    }
-  }, []);
+      if (lastEmittedVisibleLineRef.current !== safeLine) {
+        lastEmittedVisibleLineRef.current = safeLine;
+        onVisibleLineChangeRef.current?.(safeLine);
+      }
+    },
+    [cancelLiveRestore, cancelReadingRestore]
+  );
 
   const handleWikilinkClick = useCallback(
     (rawTarget: string) => {
@@ -452,18 +787,57 @@ export const ObsidianMarkdownEditor = forwardRef<
       getVisibleTopLine() {
         if (modeRef.current === 'live') {
           const view = viewRef.current;
-          if (!view) return 1;
-          return captureLiveScrollAnchor(view, hostRef.current).line;
+          if (!view) return anchorDisplayLine(sharedAnchorRef.current);
+          return anchorDisplayLine(
+            captureLiveScrollAnchor(
+              view,
+              hostRef.current,
+              anchorVersionRef.current
+            )
+          );
         }
         const readingEl = readingRef.current;
-        if (!readingEl) return 1;
-        return captureReadingScrollAnchor(readingEl).line;
+        if (!readingEl) return anchorDisplayLine(sharedAnchorRef.current);
+        return anchorDisplayLine(
+          captureReadingScrollAnchor(readingEl, anchorVersionRef.current)
+        );
       },
-      requestMeasure() {
+      requestMeasure(options?: RequestMeasureOptions) {
         viewRef.current?.requestMeasure();
+        if (!options?.preserveScroll) return;
+        const anchor = sharedAnchorRef.current;
+        if (modeRef.current === 'live') {
+          if (anchor && (anchor.version > 0 || anchor.edge === 'bottom')) {
+            const view = viewRef.current;
+            if (view) {
+              const scroller = getLiveScrollContainer(view, hostRef.current);
+              armProgrammaticScrollGuard(
+                liveGuardRef.current,
+                scroller.scrollTop,
+                PROGRAMMATIC_SCROLL_GRACE_MS,
+                true
+              );
+            }
+            scheduleLiveRestore(anchor, false);
+          }
+        } else {
+          liveLayoutDirtyRef.current = true;
+          if (anchor && (anchor.version > 0 || anchor.edge === 'bottom')) {
+            const readingEl = readingRef.current;
+            if (readingEl) {
+              armProgrammaticScrollGuard(
+                readingGuardRef.current,
+                readingEl.scrollTop,
+                PROGRAMMATIC_SCROLL_GRACE_MS,
+                true
+              );
+            }
+            scheduleReadingRestore(anchor, false);
+          }
+        }
       },
     }),
-    [scrollToLineImpl]
+    [scrollToLineImpl, scheduleLiveRestore, scheduleReadingRestore]
   );
 
   const handleToggleTodo = useCallback(() => {
@@ -590,7 +964,7 @@ export const ObsidianMarkdownEditor = forwardRef<
   );
 
   useEffect(() => {
-    if (mode !== 'live') {
+    if (!liveMounted) {
       return;
     }
     const host = hostRef.current;
@@ -837,6 +1211,8 @@ export const ObsidianMarkdownEditor = forwardRef<
               Boolean(tr.annotation(externalSyncAnnotation))
             );
           if (update.docChanged && !isExternalSync) {
+            stopLiveStabilizerRef.current?.();
+            clearProgrammaticScrollGuard(liveGuardRef.current);
             if (
               currentlyComposing ||
               inCompositionRef.current ||
@@ -1044,105 +1420,105 @@ export const ObsidianMarkdownEditor = forwardRef<
     editContext?.addEventListener('compositionend', handleCompositionEnd);
 
     let visibleLineTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleVisibleLineEmit = () => {
+    const scheduleVisibleLineEmit = (lineNumber: number) => {
       if (!onVisibleLineChangeRef.current) return;
       if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
       visibleLineTimer = setTimeout(() => {
         visibleLineTimer = null;
-        if (disposed) return;
-        const anchor = captureLiveScrollAnchor(view, host);
-        lastScrollAnchorRef.current = anchor;
-        if (lastEmittedVisibleLineRef.current !== anchor.line) {
-          lastEmittedVisibleLineRef.current = anchor.line;
-          onVisibleLineChangeRef.current?.(anchor.line);
+        if (disposed || modeRef.current !== 'live') return;
+        const currentView = viewRef.current;
+        const latestLine = currentView
+          ? anchorDisplayLine(
+              captureLiveScrollAnchor(
+                currentView,
+                host,
+                anchorVersionRef.current
+              )
+            )
+          : lineNumber;
+        if (lastEmittedVisibleLineRef.current !== latestLine) {
+          lastEmittedVisibleLineRef.current = latestLine;
+          onVisibleLineChangeRef.current?.(latestLine);
         }
       }, VISIBLE_LINE_DEBOUNCE_MS);
     };
 
+    const handleUserInputLive = () => {
+      if (modeRef.current !== 'live') return;
+      lastLiveUserInputAtRef.current = Date.now();
+      stopLiveStabilizerRef.current?.();
+      clearProgrammaticScrollGuard(liveGuardRef.current);
+    };
+
     const handleScroll = () => {
+      if (modeRef.current !== 'live') return;
+      const scroller = getLiveScrollContainer(view, host);
+      if (scroller.clientHeight <= 0) return;
+      const prevMetrics = lastLiveMetricsRef.current;
+      const currMetrics: ScrollMetricsSnapshot = {
+        scrollHeight: scroller.scrollHeight,
+        clientHeight: scroller.clientHeight,
+      };
+      lastLiveMetricsRef.current = currMetrics;
+      if (shouldIgnoreGuardedScroll(liveGuardRef.current, scroller.scrollTop)) {
+        return;
+      }
+      if (
+        isLayoutShrinkClamp(
+          prevMetrics,
+          scroller,
+          lastLiveUserInputAtRef.current
+        )
+      ) {
+        return;
+      }
       if (completionRef.current) refreshCompletion(view);
-      lastScrollAnchorRef.current = captureLiveScrollAnchor(view, host);
-      scheduleVisibleLineEmit();
+      const nextVersion = anchorVersionRef.current + 1;
+      anchorVersionRef.current = nextVersion;
+      const anchor = captureLiveScrollAnchor(view, host, nextVersion);
+      sharedAnchorRef.current = anchor;
+      liveSyncedVersionRef.current = nextVersion;
+      liveLayoutDirtyRef.current = false;
+      scheduleVisibleLineEmit(anchorDisplayLine(anchor));
     };
     host.addEventListener('scroll', handleScroll, { passive: true });
     view.scrollDOM.addEventListener('scroll', handleScroll, { passive: true });
+    view.scrollDOM.addEventListener('wheel', handleUserInputLive, {
+      passive: true,
+    });
+    view.scrollDOM.addEventListener('pointerdown', handleUserInputLive, {
+      passive: true,
+    });
+    view.scrollDOM.addEventListener('touchstart', handleUserInputLive, {
+      passive: true,
+    });
+    view.scrollDOM.addEventListener('keydown', handleUserInputLive);
 
-    let restoreRafId: number | null = null;
-    let restoreRefineRafId: number | null = null;
-    if (prevModeRef.current === 'reading' && lastScrollAnchorRef.current) {
-      const anchorToRestore = lastScrollAnchorRef.current;
-      restoreRafId = requestAnimationFrame(() => {
-        restoreRafId = null;
-        if (disposed) return;
-        const clampedLine = Math.max(
-          1,
-          Math.min(anchorToRestore.line, view.state.doc.lines)
-        );
-        const line = view.state.doc.line(clampedLine);
-        view.requestMeasure();
-        view.dispatch({
-          effects: EditorView.scrollIntoView(line.from, {
-            y: 'start',
-            yMargin: 0,
-          }),
-        });
-        if (lastEmittedVisibleLineRef.current !== clampedLine) {
-          lastEmittedVisibleLineRef.current = clampedLine;
-          onVisibleLineChangeRef.current?.(clampedLine);
-        }
-        restoreRefineRafId = requestAnimationFrame(() => {
-          restoreRefineRafId = null;
-          if (disposed) return;
-          const scroller = getLiveScrollContainer(view, host);
-          const paddingTop =
-            getElementPaddingTop(scroller) +
-            getElementPaddingTop(view.contentDOM);
-          try {
-            const block = view.lineBlockAt(line.from);
-            if (block.height > 0 || block.top > 0) {
-              scroller.scrollTop = Math.max(
-                0,
-                block.top +
-                  anchorToRestore.lineOffsetRatio * block.height +
-                  paddingTop
-              );
-            } else {
-              const maxScroll = Math.max(
-                0,
-                scroller.scrollHeight - scroller.clientHeight
-              );
-              if (maxScroll > 0 && anchorToRestore.scrollRatio > 0) {
-                scroller.scrollTop = maxScroll * anchorToRestore.scrollRatio;
-              }
-            }
-          } catch {
-            // Keep scrollIntoView position
-          }
-        });
-      });
+    // If mounted after starting in reading mode and user already scrolled/jumped, sync immediately.
+    if (
+      modeRef.current === 'live' &&
+      sharedAnchorRef.current &&
+      liveSyncedVersionRef.current !== sharedAnchorRef.current.version
+    ) {
+      scheduleLiveRestore(sharedAnchorRef.current, true);
     }
-    prevModeRef.current = 'live';
 
     return () => {
       disposed = true;
-      if (restoreRafId !== null) cancelAnimationFrame(restoreRafId);
-      if (restoreRefineRafId !== null) cancelAnimationFrame(restoreRefineRafId);
+      cancelLiveRestore();
+      clearProgrammaticScrollGuard(liveGuardRef.current);
       if (contentMeasureRafId !== null) {
         cancelAnimationFrame(contentMeasureRafId);
       }
       contentResizeObserver?.disconnect();
       if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
-      const scroller = getLiveScrollContainer(view, host);
-      if (
-        view.dom.isConnected &&
-        scroller.isConnected &&
-        scroller.clientHeight > 0
-      ) {
-        lastScrollAnchorRef.current = captureLiveScrollAnchor(view, host);
-      }
       clearCompositionTimers();
       host.removeEventListener('scroll', handleScroll);
       view.scrollDOM.removeEventListener('scroll', handleScroll);
+      view.scrollDOM.removeEventListener('wheel', handleUserInputLive);
+      view.scrollDOM.removeEventListener('pointerdown', handleUserInputLive);
+      view.scrollDOM.removeEventListener('touchstart', handleUserInputLive);
+      view.scrollDOM.removeEventListener('keydown', handleUserInputLive);
       editContext?.removeEventListener(
         'compositionstart',
         handleCompositionStart
@@ -1170,17 +1546,128 @@ export const ObsidianMarkdownEditor = forwardRef<
       setEditorFocused(false);
     };
   }, [
-    mode,
+    liveMounted,
     applyCompletion,
     acceptCompletionItem,
     refreshCompletion,
     applyExternalSync,
     handleWikilinkClick,
+    cancelLiveRestore,
+    scheduleLiveRestore,
   ]);
 
-  // Sync external value changes in live mode
+  // Keep hidden live layer inert & non-focused in reading mode; sync scroll on reading -> live only when needed.
   useEffect(() => {
-    if (mode !== 'live') return;
+    const layer = editorLayerRef.current as
+      | (HTMLDivElement & { inert?: boolean })
+      | null;
+    if (layer) {
+      layer.inert = mode === 'reading';
+    }
+    if (mode === 'reading') {
+      cancelLiveRestore();
+      if (viewRef.current?.hasFocus) {
+        viewRef.current.contentDOM.blur();
+      }
+      if (completionRef.current) {
+        applyCompletion(null);
+      }
+      return;
+    }
+
+    const view = viewRef.current;
+    if (!view) return;
+    view.requestMeasure();
+    const anchor = sharedAnchorRef.current;
+    if (
+      anchor &&
+      (liveSyncedVersionRef.current !== anchor.version ||
+        liveLayoutDirtyRef.current)
+    ) {
+      scheduleLiveRestore(anchor, true);
+    } else if (anchor) {
+      const displayLine = anchorDisplayLine(anchor);
+      if (lastEmittedVisibleLineRef.current !== displayLine) {
+        lastEmittedVisibleLineRef.current = displayLine;
+        onVisibleLineChangeRef.current?.(displayLine);
+      }
+    }
+  }, [
+    mode,
+    liveMounted,
+    applyCompletion,
+    cancelLiveRestore,
+    scheduleLiveRestore,
+  ]);
+
+  // Preserve reading/editing scroll anchor across viewport resizes (maximize/restore, window resize, TOC toggle).
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell || typeof ResizeObserver === 'undefined') return;
+    const rect = shell.getBoundingClientRect();
+    lastShellSizeRef.current = { width: rect.width, height: rect.height };
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width <= 0 || height <= 0) {
+        shellWasHiddenRef.current = true;
+        return;
+      }
+      const recoveredFromHidden = shellWasHiddenRef.current;
+      shellWasHiddenRef.current = false;
+      const prev = lastShellSizeRef.current;
+      lastShellSizeRef.current = { width, height };
+      if (!recoveredFromHidden && (prev.width <= 0 || prev.height <= 0)) {
+        return;
+      }
+      if (
+        !recoveredFromHidden &&
+        Math.abs(width - prev.width) <= 1 &&
+        Math.abs(height - prev.height) <= 1
+      ) {
+        return;
+      }
+
+      const anchor = sharedAnchorRef.current;
+      if (modeRef.current === 'live') {
+        const view = viewRef.current;
+        view?.requestMeasure();
+        if (anchor && (anchor.version > 0 || anchor.edge === 'bottom')) {
+          if (view) {
+            const scroller = getLiveScrollContainer(view, hostRef.current);
+            armProgrammaticScrollGuard(
+              liveGuardRef.current,
+              scroller.scrollTop,
+              PROGRAMMATIC_SCROLL_GRACE_MS,
+              true
+            );
+          }
+          scheduleLiveRestore(anchor, false);
+        }
+      } else {
+        liveLayoutDirtyRef.current = true;
+        if (anchor && (anchor.version > 0 || anchor.edge === 'bottom')) {
+          const readingEl = readingRef.current;
+          if (readingEl) {
+            armProgrammaticScrollGuard(
+              readingGuardRef.current,
+              readingEl.scrollTop,
+              PROGRAMMATIC_SCROLL_GRACE_MS,
+              true
+            );
+          }
+          scheduleReadingRestore(anchor, false);
+        }
+      }
+    });
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [scheduleLiveRestore, scheduleReadingRestore]);
+
+  // Sync external value changes into kept-alive EditorView (even while hidden in reading mode)
+  useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const normalizedValue = value.replace(/\r\n?/g, '\n');
@@ -1200,11 +1687,10 @@ export const ObsidianMarkdownEditor = forwardRef<
     pendingExternalValueRef.current = null;
     editedDuringCompositionRef.current = false;
     applyExternalSync(view, normalizedValue);
-  }, [value, mode, applyExternalSync]);
+  }, [value, liveMounted, applyExternalSync]);
 
   // Dynamically reconfigure readOnly
   useEffect(() => {
-    if (mode !== 'live') return;
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
@@ -1219,11 +1705,10 @@ export const ObsidianMarkdownEditor = forwardRef<
     if (readOnly && completionRef.current) {
       applyCompletion(null);
     }
-  }, [readOnly, mode, applyCompletion]);
+  }, [readOnly, liveMounted, applyCompletion]);
 
   // Dynamically reconfigure placeholder and refresh labels/SVG/titles decorations
   useEffect(() => {
-    if (mode !== 'live') return;
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
@@ -1236,7 +1721,7 @@ export const ObsidianMarkdownEditor = forwardRef<
     });
     refreshCompletion(view);
   }, [
-    mode,
+    liveMounted,
     labelsSignature,
     allowSvgImages,
     noteTitlesSignature,
@@ -1247,7 +1732,6 @@ export const ObsidianMarkdownEditor = forwardRef<
 
   // Dynamically reconfigure code highlighting and refresh rich preview decorations on feature changes
   useEffect(() => {
-    if (mode !== 'live') return;
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
@@ -1266,11 +1750,10 @@ export const ObsidianMarkdownEditor = forwardRef<
         refreshLivePreviewEffect.of(null),
       ],
     });
-  }, [featuresSignature, resolvedFeatures.codeHighlight, mode]);
+  }, [featuresSignature, resolvedFeatures.codeHighlight, liveMounted]);
 
   // Dynamically reconfigure extraExtensions
   useEffect(() => {
-    if (mode !== 'live') return;
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
@@ -1278,7 +1761,7 @@ export const ObsidianMarkdownEditor = forwardRef<
         extraExtensions ?? []
       ),
     });
-  }, [extraExtensions, mode]);
+  }, [extraExtensions, liveMounted]);
 
   // Reading mode scroll position restore & visible-line tracking
   useEffect(() => {
@@ -1288,139 +1771,89 @@ export const ObsidianMarkdownEditor = forwardRef<
 
     let disposed = false;
     let visibleLineTimer: ReturnType<typeof setTimeout> | null = null;
-    let restoreRafId: number | null = null;
-    let stabilizeObserver: ResizeObserver | null = null;
-    let stabilizeTimer: ReturnType<typeof setTimeout> | null = null;
-    let stopStabilizing: (() => void) | null = null;
 
-    const applyReadingRestore = (anchorToRestore: ScrollAnchor) => {
-      const targetEl = findReadingAnchorElement(
-        container,
-        anchorToRestore.line
-      );
-      if (targetEl) {
-        const containerRect = container.getBoundingClientRect();
-        const targetRect = targetEl.getBoundingClientRect();
-        const relativeTop = targetRect.top - containerRect.top;
-        if (
-          targetRect.height > 0 ||
-          relativeTop !== 0 ||
-          container.scrollTop > 0
-        ) {
-          container.scrollTop = Math.max(
-            0,
-            container.scrollTop +
-              relativeTop +
-              anchorToRestore.lineOffsetRatio * targetRect.height
-          );
-        } else {
-          const maxScroll = Math.max(
-            0,
-            container.scrollHeight - container.clientHeight
-          );
-          if (maxScroll > 0 && anchorToRestore.scrollRatio > 0) {
-            container.scrollTop = maxScroll * anchorToRestore.scrollRatio;
-          } else if (typeof targetEl.scrollIntoView === 'function') {
-            targetEl.scrollIntoView({ block: 'start' });
-          }
-        }
-      } else {
-        const maxScroll = Math.max(
-          0,
-          container.scrollHeight - container.clientHeight
-        );
-        if (maxScroll > 0 && anchorToRestore.scrollRatio > 0) {
-          container.scrollTop = maxScroll * anchorToRestore.scrollRatio;
-        }
-      }
+    const anchorToRestore = sharedAnchorRef.current;
+    if (anchorToRestore) {
+      scheduleReadingRestore(anchorToRestore, true);
+    }
+
+    const handleUserInputReading = () => {
+      if (modeRef.current !== 'reading') return;
+      lastReadingUserInputAtRef.current = Date.now();
+      stopReadingStabilizerRef.current?.();
+      clearProgrammaticScrollGuard(readingGuardRef.current);
     };
 
-    if (prevModeRef.current === 'live' && lastScrollAnchorRef.current) {
-      const anchorToRestore = lastScrollAnchorRef.current;
-      restoreRafId = requestAnimationFrame(() => {
-        restoreRafId = null;
-        if (disposed) return;
-        applyReadingRestore(anchorToRestore);
-        if (lastEmittedVisibleLineRef.current !== anchorToRestore.line) {
-          lastEmittedVisibleLineRef.current = anchorToRestore.line;
-          onVisibleLineChangeRef.current?.(anchorToRestore.line);
-        }
-
-        // Re-pin anchor briefly while async Mermaid/KaTeX/images above it settle
-        const readingBody = container.querySelector<HTMLElement>(
-          '.dme-reading-body'
-        );
-        if (readingBody && typeof ResizeObserver !== 'undefined') {
-          const disconnectStabilizer = () => {
-            stabilizeObserver?.disconnect();
-            stabilizeObserver = null;
-            if (stabilizeTimer !== null) {
-              clearTimeout(stabilizeTimer);
-              stabilizeTimer = null;
-            }
-            container.removeEventListener('wheel', disconnectStabilizer);
-            container.removeEventListener('pointerdown', disconnectStabilizer);
-            container.removeEventListener('touchstart', disconnectStabilizer);
-            container.removeEventListener('keydown', disconnectStabilizer);
-          };
-          stopStabilizing = disconnectStabilizer;
-
-          stabilizeObserver = new ResizeObserver(() => {
-            if (disposed) return;
-            applyReadingRestore(anchorToRestore);
-          });
-          stabilizeObserver.observe(readingBody);
-
-          container.addEventListener('wheel', disconnectStabilizer, {
-            passive: true,
-          });
-          container.addEventListener('pointerdown', disconnectStabilizer, {
-            passive: true,
-          });
-          container.addEventListener('touchstart', disconnectStabilizer, {
-            passive: true,
-          });
-          container.addEventListener('keydown', disconnectStabilizer);
-
-          stabilizeTimer = setTimeout(
-            disconnectStabilizer,
-            READING_LAYOUT_STABILIZE_MS
-          );
-        }
-      });
-    }
-    prevModeRef.current = 'reading';
-
     const handleReadingScroll = () => {
-      const anchor = captureReadingScrollAnchor(container);
-      lastScrollAnchorRef.current = anchor;
+      if (modeRef.current !== 'reading') return;
+      if (container.clientHeight <= 0) return;
+      const prevMetrics = lastReadingMetricsRef.current;
+      const currMetrics: ScrollMetricsSnapshot = {
+        scrollHeight: container.scrollHeight,
+        clientHeight: container.clientHeight,
+      };
+      lastReadingMetricsRef.current = currMetrics;
+      if (
+        shouldIgnoreGuardedScroll(readingGuardRef.current, container.scrollTop)
+      ) {
+        return;
+      }
+      if (
+        isLayoutShrinkClamp(
+          prevMetrics,
+          container,
+          lastReadingUserInputAtRef.current
+        )
+      ) {
+        return;
+      }
+      const nextVersion = anchorVersionRef.current + 1;
+      anchorVersionRef.current = nextVersion;
+      const anchor = captureReadingScrollAnchor(container, nextVersion);
+      sharedAnchorRef.current = anchor;
+      readingSyncedVersionRef.current = nextVersion;
+
       if (!onVisibleLineChangeRef.current) return;
       if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
       visibleLineTimer = setTimeout(() => {
         visibleLineTimer = null;
-        if (disposed) return;
-        const latest = captureReadingScrollAnchor(container);
-        lastScrollAnchorRef.current = latest;
-        if (lastEmittedVisibleLineRef.current !== latest.line) {
-          lastEmittedVisibleLineRef.current = latest.line;
-          onVisibleLineChangeRef.current?.(latest.line);
+        if (disposed || modeRef.current !== 'reading') return;
+        const latestLine = anchorDisplayLine(
+          captureReadingScrollAnchor(container, anchorVersionRef.current)
+        );
+        if (lastEmittedVisibleLineRef.current !== latestLine) {
+          lastEmittedVisibleLineRef.current = latestLine;
+          onVisibleLineChangeRef.current?.(latestLine);
         }
       }, VISIBLE_LINE_DEBOUNCE_MS);
     };
 
-    container.addEventListener('scroll', handleReadingScroll, { passive: true });
+    container.addEventListener('scroll', handleReadingScroll, {
+      passive: true,
+    });
+    container.addEventListener('wheel', handleUserInputReading, {
+      passive: true,
+    });
+    container.addEventListener('pointerdown', handleUserInputReading, {
+      passive: true,
+    });
+    container.addEventListener('touchstart', handleUserInputReading, {
+      passive: true,
+    });
+    container.addEventListener('keydown', handleUserInputReading);
 
     return () => {
       disposed = true;
-      if (restoreRafId !== null) cancelAnimationFrame(restoreRafId);
+      cancelReadingRestore();
+      clearProgrammaticScrollGuard(readingGuardRef.current);
       if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
-      stopStabilizing?.();
-      if (container.isConnected && container.clientHeight > 0) {
-        lastScrollAnchorRef.current = captureReadingScrollAnchor(container);
-      }
       container.removeEventListener('scroll', handleReadingScroll);
+      container.removeEventListener('wheel', handleUserInputReading);
+      container.removeEventListener('pointerdown', handleUserInputReading);
+      container.removeEventListener('touchstart', handleUserInputReading);
+      container.removeEventListener('keydown', handleUserInputReading);
     };
-  }, [mode]);
+  }, [mode, cancelReadingRestore, scheduleReadingRestore]);
 
   const handleReadingToggleTask = useCallback(
     (taskIndex: number, nextChecked: boolean) => {
@@ -1433,112 +1866,124 @@ export const ObsidianMarkdownEditor = forwardRef<
     []
   );
 
-  if (mode === 'reading') {
-    return (
-      <MarkdownReadingView
-        ref={readingRef}
-        value={value}
-        className={className}
-        allowSvgImages={allowSvgImages}
-        labels={labels}
-        features={features}
-        noteTitles={noteTitles}
-        onOpenLink={onOpenLink}
-        onOpenWikilink={handleWikilinkClick}
-        resolveImageSrc={resolveImageSrc}
-        onToggleTask={!readOnly && onChange ? handleReadingToggleTask : undefined}
-      />
-    );
-  }
-
-  const rootClassName = className
-    ? `dme-root dme-editor ${className}`
-    : 'dme-root dme-editor';
+  const shellClassName = className
+    ? `dme-root dme-shell ${className}`
+    : 'dme-root dme-shell';
+  const isReading = mode === 'reading';
 
   return (
     <div
-      className={rootClassName}
-      data-focused={editorFocused ? 'true' : 'false'}
+      ref={shellRef}
+      className={shellClassName}
+      data-mode={mode}
+      data-focused={!isReading && editorFocused ? 'true' : 'false'}
       data-readonly={readOnly ? 'true' : 'false'}
     >
-      <div ref={hostRef} className="dme-editor-host" />
-      {showTodoFab && !readOnly ? (
-        <div className="dme-todo-fab-wrap">
-          <button
-            type="button"
-            className="dme-todo-fab"
-            title={resolvedLabels.todoFabTooltip}
-            aria-label={resolvedLabels.todoFabTooltip}
-            onMouseDown={(event) => {
-              event.preventDefault();
-            }}
-            onClick={handleToggleTodo}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <rect x="3" y="5" width="6" height="6" rx="1" />
-              <path d="m3 17 2 2 4-4" />
-              <path d="M13 6h8" />
-              <path d="M13 12h8" />
-              <path d="M13 18h8" />
-            </svg>
-          </button>
-        </div>
-      ) : null}
-      {completion && !readOnly ? (
+      {liveMounted ? (
         <div
-          className="cm-wikilink-complete"
-          style={{
-            left: `${completion.left}px`,
-            top: `${completion.top}px`,
-          }}
-          role="listbox"
-          aria-label={resolvedLabels.wikilinkListAria}
+          ref={editorLayerRef}
+          className={isReading ? 'dme-editor is-hidden' : 'dme-editor'}
+          data-focused={!isReading && editorFocused ? 'true' : 'false'}
+          data-readonly={readOnly ? 'true' : 'false'}
+          data-hidden={isReading ? 'true' : 'false'}
+          aria-hidden={isReading ? true : undefined}
         >
-          {completion.items.map((item, index) => {
-            const active = index === completion.activeIndex;
-            return (
+          <div ref={hostRef} className="dme-editor-host" />
+          {!isReading && showTodoFab && !readOnly ? (
+            <div className="dme-todo-fab-wrap">
               <button
-                key={`${item.isNew ? 'new' : 'note'}:${item.title}:${index}`}
                 type="button"
-                role="option"
-                aria-selected={active}
-                className={`cm-wikilink-complete-item${
-                  active ? ' is-active' : ''
-                }${item.isNew ? ' is-new' : ''}`}
+                className="dme-todo-fab"
+                title={resolvedLabels.todoFabTooltip}
+                aria-label={resolvedLabels.todoFabTooltip}
                 onMouseDown={(event) => {
                   event.preventDefault();
-                  const view = viewRef.current;
-                  if (view) acceptCompletionItem(view, index);
                 }}
-                onMouseEnter={() => {
-                  const current = completionRef.current;
-                  if (!current || current.activeIndex === index) return;
-                  applyCompletion({ ...current, activeIndex: index });
-                }}
+                onClick={handleToggleTodo}
               >
-                <span
-                  className="cm-wikilink-complete-icon"
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  {item.isNew ? '＋' : '↗'}
-                </span>
-                <span className="cm-wikilink-complete-label">
-                  {item.label}
-                </span>
+                  <rect x="3" y="5" width="6" height="6" rx="1" />
+                  <path d="m3 17 2 2 4-4" />
+                  <path d="M13 6h8" />
+                  <path d="M13 12h8" />
+                  <path d="M13 18h8" />
+                </svg>
               </button>
-            );
-          })}
+            </div>
+          ) : null}
+          {!isReading && completion && !readOnly ? (
+            <div
+              className="cm-wikilink-complete"
+              style={{
+                left: `${completion.left}px`,
+                top: `${completion.top}px`,
+              }}
+              role="listbox"
+              aria-label={resolvedLabels.wikilinkListAria}
+            >
+              {completion.items.map((item, index) => {
+                const active = index === completion.activeIndex;
+                return (
+                  <button
+                    key={`${item.isNew ? 'new' : 'note'}:${item.title}:${index}`}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={`cm-wikilink-complete-item${
+                      active ? ' is-active' : ''
+                    }${item.isNew ? ' is-new' : ''}`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      const view = viewRef.current;
+                      if (view) acceptCompletionItem(view, index);
+                    }}
+                    onMouseEnter={() => {
+                      const current = completionRef.current;
+                      if (!current || current.activeIndex === index) return;
+                      applyCompletion({ ...current, activeIndex: index });
+                    }}
+                  >
+                    <span
+                      className="cm-wikilink-complete-icon"
+                      aria-hidden="true"
+                    >
+                      {item.isNew ? '＋' : '↗'}
+                    </span>
+                    <span className="cm-wikilink-complete-label">
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
+      ) : null}
+      {isReading ? (
+        <MarkdownReadingView
+          ref={readingRef}
+          value={value}
+          allowSvgImages={allowSvgImages}
+          labels={labels}
+          features={features}
+          noteTitles={noteTitles}
+          onOpenLink={onOpenLink}
+          onOpenWikilink={handleWikilinkClick}
+          resolveImageSrc={resolveImageSrc}
+          onToggleTask={
+            !readOnly && onChange ? handleReadingToggleTask : undefined
+          }
+        />
       ) : null}
     </div>
   );
