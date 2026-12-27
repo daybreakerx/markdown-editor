@@ -10,7 +10,7 @@ import {
   type EditorState,
   type Extension,
   type Range,
-  type Text,
+  Text,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -49,6 +49,16 @@ const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
  * Parses ATX Markdown headings and computes their collapsible section ranges and
  * stable fingerprints while skipping YAML Frontmatter and fenced code blocks.
  */
+/**
+ * Convenience string-input wrapper around `parseMarkdownHeadings` for TOC / outline sidebars.
+ */
+export function parseMarkdownHeadingsFromString(
+  markdown: string
+): MarkdownHeadingSection[] {
+  const normalized = markdown.replace(/\r\n?/g, '\n');
+  return parseMarkdownHeadings(Text.of(normalized.split('\n')));
+}
+
 export function parseMarkdownHeadings(doc: Text): MarkdownHeadingSection[] {
   const fullText = doc.toString();
   const frontmatter = parseFrontmatterBlock(fullText);

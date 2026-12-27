@@ -17,6 +17,10 @@ import {
   useRef,
   useState,
 } from 'react';
+import {
+  codeLanguageDescriptions,
+  createCodeHighlightExtension,
+} from '../core/codeHighlight';
 import { createFormatCommandsExtension } from '../core/formatCommands';
 import { parseFrontmatterBlock } from '../core/frontmatter';
 import {
@@ -24,7 +28,10 @@ import {
   createHeadingFoldExtension,
 } from '../core/headingFold';
 import { applyInsertMarkdown } from '../core/insertMarkdown';
-import { resolveEditorLabels } from '../core/labels';
+import {
+  resolveEditorFeatures,
+  resolveEditorLabels,
+} from '../core/labels';
 import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
@@ -35,6 +42,7 @@ import {
   toggleTodoOnSelection,
 } from '../core/todoCommands';
 import type {
+  EditorFeatures,
   EditorLabels,
   EditorMode,
   InsertMarkdownPayload,
@@ -72,6 +80,8 @@ function getContentEditContext(contentDOM: HTMLElement): EventTarget | null {
 export interface ObsidianMarkdownEditorHandle {
   focus: () => void;
   insertMarkdown: (payload: InsertMarkdownPayload) => void;
+  scrollToLine: (lineNumber: number) => void;
+  getVisibleTopLine: () => number;
 }
 
 export interface ObsidianMarkdownEditorProps {
@@ -82,6 +92,7 @@ export interface ObsidianMarkdownEditorProps {
   showTodoFab?: boolean;
   allowSvgImages?: boolean;
   labels?: EditorLabels;
+  features?: EditorFeatures;
   className?: string;
   noteTitles?: string[];
   onOpenLink?: (url: string) => void;
@@ -90,7 +101,118 @@ export interface ObsidianMarkdownEditorProps {
   onUploadImage?: (file: File) => Promise<UploadedImageResult | null>;
   initialFoldedHeadings?: string[];
   onFoldedHeadingsChange?: (fingerprints: string[]) => void;
+  onVisibleLineChange?: (lineNumber: number) => void;
   extraExtensions?: Extension[];
+}
+
+interface ScrollAnchor {
+  line: number;
+  lineOffsetRatio: number;
+  scrollRatio: number;
+}
+
+const VISIBLE_LINE_DEBOUNCE_MS = 80;
+
+function getLiveScrollContainer(
+  view: EditorView,
+  host: HTMLElement | null
+): HTMLElement {
+  const scroller = view.scrollDOM;
+  if (
+    host &&
+    scroller.scrollTop === 0 &&
+    scroller.scrollHeight <= scroller.clientHeight + 1 &&
+    host.scrollTop > 0
+  ) {
+    return host;
+  }
+  return scroller;
+}
+
+function captureLiveScrollAnchor(
+  view: EditorView,
+  host: HTMLElement | null
+): ScrollAnchor {
+  const container = getLiveScrollContainer(view, host);
+  const scrollTop = Math.max(0, container.scrollTop);
+  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+  const scrollRatio = maxScroll > 0 ? Math.min(1, scrollTop / maxScroll) : 0;
+
+  try {
+    const block = view.lineBlockAtHeight(scrollTop);
+    const line = view.state.doc.lineAt(
+      Math.max(0, Math.min(block.from, view.state.doc.length))
+    ).number;
+    const lineOffsetRatio =
+      block.height > 0
+        ? Math.max(0, Math.min(1, (scrollTop - block.top) / block.height))
+        : 0;
+    return { line, lineOffsetRatio, scrollRatio };
+  } catch {
+    return { line: 1, lineOffsetRatio: 0, scrollRatio };
+  }
+}
+
+function captureReadingScrollAnchor(container: HTMLElement): ScrollAnchor {
+  const scrollTop = Math.max(0, container.scrollTop);
+  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+  const scrollRatio = maxScroll > 0 ? Math.min(1, scrollTop / maxScroll) : 0;
+
+  const nodes = Array.from(
+    container.querySelectorAll<HTMLElement>('[data-source-line]')
+  );
+  if (nodes.length === 0) {
+    return { line: 1, lineOffsetRatio: 0, scrollRatio };
+  }
+
+  const containerRect = container.getBoundingClientRect();
+  const containerTop = containerRect.top;
+  let bestNode: HTMLElement = nodes[0]!;
+  let bestLine = Number.parseInt(bestNode.dataset.sourceLine ?? '1', 10) || 1;
+  let bestRect = bestNode.getBoundingClientRect();
+
+  for (const el of nodes) {
+    const lineNum = Number.parseInt(el.dataset.sourceLine ?? '', 10);
+    if (!Number.isFinite(lineNum) || lineNum < 1) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= containerTop + 8) {
+      bestNode = el;
+      bestLine = lineNum;
+      bestRect = rect;
+    } else {
+      break;
+    }
+  }
+
+  const lineOffsetRatio =
+    bestRect.height > 0
+      ? Math.max(0, Math.min(1, (containerTop - bestRect.top) / bestRect.height))
+      : 0;
+
+  return { line: bestLine, lineOffsetRatio, scrollRatio };
+}
+
+function findReadingAnchorElement(
+  container: HTMLElement,
+  targetLine: number
+): HTMLElement | null {
+  const nodes = Array.from(
+    container.querySelectorAll<HTMLElement>('[data-source-line]')
+  );
+  if (nodes.length === 0) return null;
+
+  let bestBefore: HTMLElement | null = null;
+  for (const el of nodes) {
+    const lineNum = Number.parseInt(el.dataset.sourceLine ?? '', 10);
+    if (!Number.isFinite(lineNum)) continue;
+    if (lineNum === targetLine) return el;
+    if (lineNum < targetLine) {
+      bestBefore = el;
+    } else {
+      return bestBefore ?? el;
+    }
+  }
+  return bestBefore ?? nodes[nodes.length - 1] ?? null;
 }
 
 interface CompletionState {
@@ -146,6 +268,7 @@ export const ObsidianMarkdownEditor = forwardRef<
     showTodoFab = true,
     allowSvgImages = false,
     labels,
+    features,
     className,
     noteTitles,
     onOpenLink,
@@ -154,13 +277,18 @@ export const ObsidianMarkdownEditor = forwardRef<
     onUploadImage,
     initialFoldedHeadings,
     onFoldedHeadingsChange,
+    onVisibleLineChange,
     extraExtensions,
   },
   ref
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const readingRef = useRef<HTMLElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const uploadSeqRef = useRef(0);
+  const lastScrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  const prevModeRef = useRef<EditorMode>(mode);
+  const lastEmittedVisibleLineRef = useRef<number | null>(null);
   const pendingExternalValueRef = useRef<string | null>(null);
   const editedDuringCompositionRef = useRef(false);
   const inCompositionRef = useRef(false);
@@ -169,34 +297,46 @@ export const ObsidianMarkdownEditor = forwardRef<
 
   const readOnlyCompartmentRef = useRef(new Compartment());
   const placeholderCompartmentRef = useRef(new Compartment());
+  const codeHighlightCompartmentRef = useRef(new Compartment());
   const extraExtensionsCompartmentRef = useRef(new Compartment());
 
   const resolvedLabels = useMemo(() => resolveEditorLabels(labels), [labels]);
   const labelsSignature = JSON.stringify(resolvedLabels);
+  const resolvedFeatures = useMemo(
+    () => resolveEditorFeatures(features),
+    [features]
+  );
+  const featuresSignature = JSON.stringify(resolvedFeatures);
 
   const valueRef = useRef(value);
+  const modeRef = useRef(mode);
   const onChangeRef = useRef(onChange);
   const readOnlyRef = useRef(readOnly);
   const allowSvgImagesRef = useRef(allowSvgImages);
   const labelsRef = useRef(resolvedLabels);
+  const featuresRef = useRef(resolvedFeatures);
   const onOpenLinkRef = useRef(onOpenLink);
   const onOpenWikilinkRef = useRef(onOpenWikilink);
   const resolveImageSrcRef = useRef(resolveImageSrc);
   const onUploadImageRef = useRef(onUploadImage);
   const onFoldedHeadingsChangeRef = useRef(onFoldedHeadingsChange);
+  const onVisibleLineChangeRef = useRef(onVisibleLineChange);
   const initialFoldedHeadingsRef = useRef(initialFoldedHeadings);
   const extraExtensionsRef = useRef(extraExtensions);
 
   valueRef.current = value;
+  modeRef.current = mode;
   onChangeRef.current = onChange;
   readOnlyRef.current = readOnly;
   allowSvgImagesRef.current = allowSvgImages;
   labelsRef.current = resolvedLabels;
+  featuresRef.current = resolvedFeatures;
   onOpenLinkRef.current = onOpenLink;
   onOpenWikilinkRef.current = onOpenWikilink;
   resolveImageSrcRef.current = resolveImageSrc;
   onUploadImageRef.current = onUploadImage;
   onFoldedHeadingsChangeRef.current = onFoldedHeadingsChange;
+  onVisibleLineChangeRef.current = onVisibleLineChange;
   initialFoldedHeadingsRef.current = initialFoldedHeadings;
   extraExtensionsRef.current = extraExtensions;
 
@@ -227,6 +367,49 @@ export const ObsidianMarkdownEditor = forwardRef<
         const view = viewRef.current;
         if (!view || readOnlyRef.current || view.state.readOnly) return;
         applyInsertMarkdown(view, payload);
+      },
+      scrollToLine(lineNumber: number) {
+        const safeLine = Math.max(1, Math.floor(lineNumber || 1));
+        if (modeRef.current === 'live') {
+          const view = viewRef.current;
+          if (!view) return;
+          const clamped = Math.min(safeLine, view.state.doc.lines);
+          const line = view.state.doc.line(clamped);
+          view.dispatch({
+            selection: { anchor: line.from },
+            effects: EditorView.scrollIntoView(line.from, {
+              y: 'start',
+              yMargin: 12,
+            }),
+          });
+          lastScrollAnchorRef.current = {
+            line: clamped,
+            lineOffsetRatio: 0,
+            scrollRatio: 0,
+          };
+          return;
+        }
+        const readingEl = readingRef.current;
+        if (!readingEl) return;
+        const target = findReadingAnchorElement(readingEl, safeLine);
+        if (target && typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        lastScrollAnchorRef.current = {
+          line: safeLine,
+          lineOffsetRatio: 0,
+          scrollRatio: 0,
+        };
+      },
+      getVisibleTopLine() {
+        if (modeRef.current === 'live') {
+          const view = viewRef.current;
+          if (!view) return 1;
+          return captureLiveScrollAnchor(view, hostRef.current).line;
+        }
+        const readingEl = readingRef.current;
+        if (!readingEl) return 1;
+        return captureReadingScrollAnchor(readingEl).line;
       },
     }),
     []
@@ -567,7 +750,17 @@ export const ObsidianMarkdownEditor = forwardRef<
           getLabels: () => labelsRef.current,
         }),
         keymap.of([...defaultKeymap, ...historyKeymap]),
-        markdown({ base: markdownLanguage }),
+        codeHighlightCompartmentRef.current.of(
+          featuresRef.current.codeHighlight
+            ? [
+                markdown({
+                  base: markdownLanguage,
+                  codeLanguages: codeLanguageDescriptions,
+                }),
+                createCodeHighlightExtension(),
+              ]
+            : [markdown({ base: markdownLanguage })]
+        ),
         EditorView.lineWrapping,
         mediaHandler,
         placeholderCompartmentRef.current.of(
@@ -579,6 +772,7 @@ export const ObsidianMarkdownEditor = forwardRef<
           getExistingTitles: () => noteTitlesRef.current,
           getAllowSvgImages: () => allowSvgImagesRef.current,
           getLabels: () => labelsRef.current,
+          getFeatures: () => featuresRef.current,
           getResolveImageSrc: () => resolveImageSrcRef.current,
         }),
         extraExtensionsCompartmentRef.current.of(
@@ -769,15 +963,85 @@ export const ObsidianMarkdownEditor = forwardRef<
     editContext?.addEventListener('compositionstart', handleCompositionStart);
     editContext?.addEventListener('compositionend', handleCompositionEnd);
 
+    let visibleLineTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleVisibleLineEmit = () => {
+      if (!onVisibleLineChangeRef.current) return;
+      if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
+      visibleLineTimer = setTimeout(() => {
+        visibleLineTimer = null;
+        if (disposed) return;
+        const anchor = captureLiveScrollAnchor(view, host);
+        lastScrollAnchorRef.current = anchor;
+        if (lastEmittedVisibleLineRef.current !== anchor.line) {
+          lastEmittedVisibleLineRef.current = anchor.line;
+          onVisibleLineChangeRef.current?.(anchor.line);
+        }
+      }, VISIBLE_LINE_DEBOUNCE_MS);
+    };
+
     const handleScroll = () => {
       if (completionRef.current) refreshCompletion(view);
+      lastScrollAnchorRef.current = captureLiveScrollAnchor(view, host);
+      scheduleVisibleLineEmit();
     };
     host.addEventListener('scroll', handleScroll, { passive: true });
+    view.scrollDOM.addEventListener('scroll', handleScroll, { passive: true });
+
+    let restoreRafId: number | null = null;
+    if (prevModeRef.current === 'reading' && lastScrollAnchorRef.current) {
+      const anchorToRestore = lastScrollAnchorRef.current;
+      restoreRafId = requestAnimationFrame(() => {
+        restoreRafId = null;
+        if (disposed) return;
+        const clampedLine = Math.max(
+          1,
+          Math.min(anchorToRestore.line, view.state.doc.lines)
+        );
+        const line = view.state.doc.line(clampedLine);
+        try {
+          const block = view.lineBlockAt(line.from);
+          const scroller = getLiveScrollContainer(view, host);
+          if (block.height > 0 || block.top > 0) {
+            scroller.scrollTop = Math.max(
+              0,
+              block.top + anchorToRestore.lineOffsetRatio * block.height
+            );
+          } else {
+            const maxScroll = Math.max(
+              0,
+              scroller.scrollHeight - scroller.clientHeight
+            );
+            if (maxScroll > 0 && anchorToRestore.scrollRatio > 0) {
+              scroller.scrollTop = maxScroll * anchorToRestore.scrollRatio;
+            } else {
+              view.dispatch({
+                effects: EditorView.scrollIntoView(line.from, {
+                  y: 'start',
+                  yMargin: 12,
+                }),
+              });
+            }
+          }
+        } catch {
+          view.dispatch({
+            effects: EditorView.scrollIntoView(line.from, {
+              y: 'start',
+              yMargin: 12,
+            }),
+          });
+        }
+      });
+    }
+    prevModeRef.current = 'live';
 
     return () => {
       disposed = true;
+      if (restoreRafId !== null) cancelAnimationFrame(restoreRafId);
+      if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
+      lastScrollAnchorRef.current = captureLiveScrollAnchor(view, host);
       clearCompositionTimers();
       host.removeEventListener('scroll', handleScroll);
+      view.scrollDOM.removeEventListener('scroll', handleScroll);
       editContext?.removeEventListener(
         'compositionstart',
         handleCompositionStart
@@ -879,6 +1143,29 @@ export const ObsidianMarkdownEditor = forwardRef<
     refreshCompletion,
   ]);
 
+  // Dynamically reconfigure code highlighting and refresh rich preview decorations on feature changes
+  useEffect(() => {
+    if (mode !== 'live') return;
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: [
+        codeHighlightCompartmentRef.current.reconfigure(
+          resolvedFeatures.codeHighlight
+            ? [
+                markdown({
+                  base: markdownLanguage,
+                  codeLanguages: codeLanguageDescriptions,
+                }),
+                createCodeHighlightExtension(),
+              ]
+            : [markdown({ base: markdownLanguage })]
+        ),
+        refreshLivePreviewEffect.of(null),
+      ],
+    });
+  }, [featuresSignature, resolvedFeatures.codeHighlight, mode]);
+
   // Dynamically reconfigure extraExtensions
   useEffect(() => {
     if (mode !== 'live') return;
@@ -890,6 +1177,92 @@ export const ObsidianMarkdownEditor = forwardRef<
       ),
     });
   }, [extraExtensions, mode]);
+
+  // Reading mode scroll position restore & visible-line tracking
+  useEffect(() => {
+    if (mode !== 'reading') return;
+    const container = readingRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    let visibleLineTimer: ReturnType<typeof setTimeout> | null = null;
+    let restoreRafId: number | null = null;
+
+    if (prevModeRef.current === 'live' && lastScrollAnchorRef.current) {
+      const anchorToRestore = lastScrollAnchorRef.current;
+      restoreRafId = requestAnimationFrame(() => {
+        restoreRafId = null;
+        if (disposed) return;
+        const targetEl = findReadingAnchorElement(
+          container,
+          anchorToRestore.line
+        );
+        if (targetEl) {
+          const containerRect = container.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const relativeTop = targetRect.top - containerRect.top;
+          if (
+            targetRect.height > 0 ||
+            relativeTop !== 0 ||
+            container.scrollTop > 0
+          ) {
+            container.scrollTop = Math.max(
+              0,
+              container.scrollTop +
+                relativeTop +
+                anchorToRestore.lineOffsetRatio * targetRect.height
+            );
+          } else {
+            const maxScroll = Math.max(
+              0,
+              container.scrollHeight - container.clientHeight
+            );
+            if (maxScroll > 0 && anchorToRestore.scrollRatio > 0) {
+              container.scrollTop = maxScroll * anchorToRestore.scrollRatio;
+            } else if (typeof targetEl.scrollIntoView === 'function') {
+              targetEl.scrollIntoView({ block: 'start' });
+            }
+          }
+        } else {
+          const maxScroll = Math.max(
+            0,
+            container.scrollHeight - container.clientHeight
+          );
+          if (maxScroll > 0 && anchorToRestore.scrollRatio > 0) {
+            container.scrollTop = maxScroll * anchorToRestore.scrollRatio;
+          }
+        }
+      });
+    }
+    prevModeRef.current = 'reading';
+
+    const handleReadingScroll = () => {
+      const anchor = captureReadingScrollAnchor(container);
+      lastScrollAnchorRef.current = anchor;
+      if (!onVisibleLineChangeRef.current) return;
+      if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
+      visibleLineTimer = setTimeout(() => {
+        visibleLineTimer = null;
+        if (disposed) return;
+        const latest = captureReadingScrollAnchor(container);
+        lastScrollAnchorRef.current = latest;
+        if (lastEmittedVisibleLineRef.current !== latest.line) {
+          lastEmittedVisibleLineRef.current = latest.line;
+          onVisibleLineChangeRef.current?.(latest.line);
+        }
+      }, VISIBLE_LINE_DEBOUNCE_MS);
+    };
+
+    container.addEventListener('scroll', handleReadingScroll, { passive: true });
+
+    return () => {
+      disposed = true;
+      if (restoreRafId !== null) cancelAnimationFrame(restoreRafId);
+      if (visibleLineTimer !== null) clearTimeout(visibleLineTimer);
+      lastScrollAnchorRef.current = captureReadingScrollAnchor(container);
+      container.removeEventListener('scroll', handleReadingScroll);
+    };
+  }, [mode]);
 
   const handleReadingToggleTask = useCallback(
     (taskIndex: number, nextChecked: boolean) => {
@@ -905,10 +1278,12 @@ export const ObsidianMarkdownEditor = forwardRef<
   if (mode === 'reading') {
     return (
       <MarkdownReadingView
+        ref={readingRef}
         value={value}
         className={className}
         allowSvgImages={allowSvgImages}
         labels={labels}
+        features={features}
         noteTitles={noteTitles}
         onOpenLink={onOpenLink}
         onOpenWikilink={onOpenWikilink}

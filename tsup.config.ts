@@ -18,10 +18,17 @@ export default defineConfig({
     '@codemirror/commands',
     '@codemirror/lang-markdown',
     '@codemirror/language',
+    '@codemirror/language-data',
     '@codemirror/state',
     '@codemirror/view',
     '@lezer/common',
+    '@lezer/highlight',
     '@lezer/markdown',
+    'pele',
+    'pele/lazy',
+    'pele/core',
+    'katex',
+    'katex/dist/katex.min.css',
   ],
   onSuccess: async () => {
     mkdirSync('dist', { recursive: true });

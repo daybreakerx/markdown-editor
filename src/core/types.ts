@@ -5,6 +5,14 @@ export interface UploadedImageResult {
   alt?: string;
 }
 
+export interface EditorFeatures {
+  tables?: boolean;
+  mermaid?: boolean;
+  math?: boolean;
+  callouts?: boolean;
+  codeHighlight?: boolean;
+}
+
 export interface EditorLabels {
   placeholder?: string;
   frontmatterTitle?: string;
@@ -20,6 +28,14 @@ export interface EditorLabels {
   wikilinkListAria?: string;
   wikilinkCreatePrefix?: string;
   todoFabTooltip?: string;
+  copyCode?: string;
+  copiedCode?: string;
+  mermaidLoading?: string;
+  mermaidError?: string;
+  mermaidEditHint?: string;
+  tableEditHint?: string;
+  mathError?: string;
+  calloutToggleAria?: string;
 }
 
 export interface InsertMarkdownPayload {

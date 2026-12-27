@@ -18,12 +18,27 @@
   --dme-font-mono:
     "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, SFMono-Regular,
     Menlo, monospace;
+  --dme-font-size: 14px;
+  --dme-content-max-width: none;
+
+  /* Pele (Mermaid) theme variable bridge */
+  --pele-bg: var(--dme-bg);
+  --pele-fg: var(--dme-text);
+  --pele-muted: var(--dme-muted);
+  --pele-line: var(--dme-text);
+  --pele-surface: color-mix(in srgb, var(--dme-text) 5%, var(--dme-bg));
+  --pele-surface-alt: color-mix(in srgb, var(--dme-text) 10%, var(--dme-bg));
+  --pele-border: var(--dme-border);
+  --pele-accent: var(--dme-accent);
+  --pele-font: var(--dme-font-sans);
+  --pele-font-mono: var(--dme-font-mono);
+  --pele-radius: 6px;
 
   box-sizing: border-box;
   background-color: var(--dme-bg);
   color: var(--dme-text);
   font-family: var(--dme-font-sans);
-  font-size: 14px;
+  font-size: var(--dme-font-size, 14px);
   line-height: 1.65;
   -webkit-font-smoothing: antialiased;
 }
@@ -55,7 +70,7 @@
   height: 100%;
   background: transparent;
   color: var(--dme-text);
-  font-size: 14px;
+  font-size: var(--dme-font-size, 14px);
   line-height: 1.65;
 }
 
@@ -70,6 +85,9 @@
 
 .dme-editor .cm-content {
   caret-color: currentColor;
+  max-width: var(--dme-content-max-width);
+  margin-left: auto;
+  margin-right: auto;
 }
 
 /* Floating Todo Action Button */
@@ -205,10 +223,10 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 1em;
+  height: 1em;
   flex-shrink: 0;
-  vertical-align: -2px;
+  vertical-align: -0.15em;
   margin: 0 7px 0 0;
   border-radius: 4px;
   border: 1.5px solid color-mix(in srgb, currentColor 36%, transparent);
@@ -270,7 +288,7 @@
     color-mix(in srgb, currentColor 3%, transparent)
   );
   box-shadow: inset 0 1px 0 color-mix(in srgb, currentColor 5%, transparent);
-  font-size: 12.5px;
+  font-size: 0.9em;
   line-height: 1.5;
   transition:
     background-color 140ms ease,
@@ -310,7 +328,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 0.85em;
   font-weight: 650;
   letter-spacing: 0.06em;
   color: var(--dme-muted);
@@ -327,7 +345,7 @@
 }
 
 .dme-editor .cm-lp-frontmatter-hint {
-  font-size: 10.5px;
+  font-size: 0.82em;
   font-weight: 500;
   letter-spacing: 0.02em;
   color: var(--dme-accent);
@@ -364,7 +382,7 @@
   min-width: 60px;
   max-width: 42%;
   padding-top: 1px;
-  font-size: 11.5px;
+  font-size: 0.92em;
   font-weight: 500;
   color: var(--dme-muted);
   overflow-wrap: anywhere;
@@ -388,7 +406,7 @@
   align-items: center;
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 0.92em;
   line-height: 1.45;
   font-weight: 500;
   color: color-mix(in srgb, currentColor 86%, var(--dme-accent));
@@ -403,7 +421,7 @@
   gap: 5px;
   padding: 1px 7px 1px 3px;
   border-radius: 7px;
-  font-size: 11px;
+  font-size: 0.88em;
   font-weight: 500;
   background: color-mix(in srgb, currentColor 5%, transparent);
   border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
@@ -467,7 +485,7 @@
 .dme-editor .cm-lp-frontmatter-empty,
 .dme-reading .dme-frontmatter-empty {
   padding: 3px 0 1px;
-  font-size: 11.5px;
+  font-size: 0.92em;
   font-style: italic;
   color: var(--dme-muted);
 }
@@ -891,6 +909,13 @@
   word-wrap: break-word;
 }
 
+.dme-reading .dme-reading-body,
+.dme-reading .dme-frontmatter-card {
+  max-width: var(--dme-content-max-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+
 .dme-reading .dme-reading-body > :first-child {
   margin-top: 0;
 }
@@ -1073,4 +1098,407 @@
 .dme-root ::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, currentColor 16%, transparent);
   border-radius: 9999px;
+}
+
+/* ==========================================================================
+   v0.2.0 Rich Preview & Reading Mode Extensions
+   (GFM Tables, Mermaid/Pele, Callouts, Code Highlighting, KaTeX Math)
+   ========================================================================== */
+
+/* Live Preview GFM Tables */
+.dme-editor .cm-lp-table-wrap {
+  margin: 0.65em 0;
+  overflow-x: auto;
+  border-radius: 8px;
+  cursor: text;
+}
+
+.dme-editor .cm-lp-table-wrap.is-readonly {
+  cursor: default;
+}
+
+.dme-editor .cm-lp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.94em;
+  line-height: 1.5;
+}
+
+.dme-editor .cm-lp-table th,
+.dme-editor .cm-lp-table td {
+  padding: 0.42em 0.7em;
+  border: 1px solid var(--dme-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.dme-editor .cm-lp-table th {
+  font-weight: 600;
+  background-color: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.dme-editor .cm-lp-table-wrap:not(.is-readonly) tbody tr:hover td {
+  background-color: color-mix(in srgb, var(--dme-accent) 6%, transparent);
+}
+
+/* Mermaid (Pele) Blocks */
+.dme-root .dme-mermaid-block {
+  position: relative;
+  margin: 0.75em 0;
+  padding: 0.9em 1em;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dme-border) 75%, currentColor 8%);
+  background-color: color-mix(in srgb, currentColor 3%, transparent);
+  overflow-x: auto;
+}
+
+.dme-editor .cm-lp-mermaid-wrap:not(.is-readonly) {
+  cursor: pointer;
+}
+
+.dme-editor .cm-lp-mermaid-wrap:not(.is-readonly):hover {
+  border-color: color-mix(in srgb, var(--dme-accent) 40%, var(--dme-border));
+}
+
+.dme-root .dme-mermaid-hint {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  font-size: 0.78em;
+  font-weight: 500;
+  color: var(--dme-accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.dme-editor .cm-lp-mermaid-wrap:hover .dme-mermaid-hint {
+  opacity: 0.9;
+}
+
+.dme-root .dme-mermaid-body {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 2.2em;
+}
+
+.dme-root .dme-mermaid-body svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.dme-root .dme-mermaid-loading {
+  font-size: 0.86em;
+  color: var(--dme-muted);
+}
+
+.dme-root .dme-mermaid-error {
+  width: 100%;
+  font-size: 0.88em;
+}
+
+.dme-root .dme-mermaid-error-title {
+  color: #dc2626;
+  font-weight: 600;
+  margin-bottom: 0.45em;
+}
+
+.dme-root .dme-mermaid-error-source {
+  margin: 0;
+  padding: 0.55em 0.75em;
+  border-radius: 6px;
+  background-color: var(--dme-code-bg);
+  font-family: var(--dme-font-mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+/* Obsidian Callouts */
+.dme-root .dme-callout {
+  --dme-callout-color: #3b82f6;
+  margin: 0.75em 0;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dme-callout-color) 28%, transparent);
+  border-left: 3.5px solid var(--dme-callout-color);
+  background-color: color-mix(in srgb, var(--dme-callout-color) 9%, transparent);
+  overflow: hidden;
+  font-size: 0.96em;
+}
+
+.dme-root .dme-callout-note { --dme-callout-color: #3b82f6; }
+.dme-root .dme-callout-info { --dme-callout-color: #0284c7; }
+.dme-root .dme-callout-tip { --dme-callout-color: #0d9488; }
+.dme-root .dme-callout-warning { --dme-callout-color: #d97706; }
+.dme-root .dme-callout-danger { --dme-callout-color: #dc2626; }
+.dme-root .dme-callout-success { --dme-callout-color: #16a34a; }
+.dme-root .dme-callout-question { --dme-callout-color: #ca8a04; }
+.dme-root .dme-callout-example { --dme-callout-color: #7c3aed; }
+.dme-root .dme-callout-quote { --dme-callout-color: #6b7280; }
+.dme-root .dme-callout-abstract { --dme-callout-color: #0891b2; }
+.dme-root .dme-callout-todo { --dme-callout-color: #2563eb; }
+.dme-root .dme-callout-bug { --dme-callout-color: #e11d48; }
+.dme-root .dme-callout-failure { --dme-callout-color: #dc2626; }
+
+.dme-root .dme-callout-header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.55em 0.85em;
+  border: 0;
+  background: transparent;
+  color: var(--dme-callout-color);
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  line-height: 1.4;
+}
+
+.dme-root .dme-callout-header.is-collapsible {
+  cursor: pointer;
+}
+
+.dme-root .dme-callout-header.is-collapsible:hover {
+  background-color: color-mix(in srgb, var(--dme-callout-color) 10%, transparent);
+}
+
+.dme-root .dme-callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dme-root .dme-callout-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dme-root .dme-callout-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+
+.dme-root .dme-callout.is-collapsed .dme-callout-fold {
+  transform: rotate(-90deg);
+}
+
+.dme-root .dme-callout-content {
+  padding: 0.1em 0.85em 0.65em;
+  color: var(--dme-text);
+}
+
+.dme-root .dme-callout-content > :first-child {
+  margin-top: 0;
+}
+
+.dme-root .dme-callout-content > :last-child {
+  margin-bottom: 0;
+}
+
+.dme-root .dme-callout-paragraph {
+  margin: 0.45em 0;
+}
+
+/* Code Blocks (Reading + Live Preview) & Syntax Highlighting Tokens */
+.dme-reading .dme-code-block-wrap {
+  margin: 0.75em 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--dme-border) 70%, transparent);
+  background-color: var(--dme-code-bg);
+  overflow: hidden;
+}
+
+.dme-reading .dme-code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0.32em 0.75em;
+  border-bottom: 1px solid color-mix(in srgb, var(--dme-border) 55%, transparent);
+  background-color: color-mix(in srgb, currentColor 4%, transparent);
+  font-size: 0.8em;
+}
+
+.dme-reading .dme-code-lang {
+  font-family: var(--dme-font-mono);
+  font-weight: 600;
+  color: var(--dme-muted);
+  text-transform: lowercase;
+}
+
+.dme-reading .dme-code-lang-spacer {
+  flex: 1 1 auto;
+}
+
+.dme-reading .dme-code-copy,
+.dme-editor .cm-lp-codeblock-copy {
+  padding: 0.16em 0.55em;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  background: transparent;
+  color: var(--dme-muted);
+  font-family: var(--dme-font-sans);
+  font-size: 0.88em;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.dme-reading .dme-code-copy:hover,
+.dme-editor .cm-lp-codeblock-copy:hover {
+  color: var(--dme-text);
+  border-color: color-mix(in srgb, var(--dme-accent) 45%, transparent);
+  background-color: color-mix(in srgb, var(--dme-accent) 12%, transparent);
+}
+
+.dme-reading .dme-code-copy.is-copied,
+.dme-editor .cm-lp-codeblock-copy.is-copied {
+  color: var(--dme-accent);
+  border-color: color-mix(in srgb, var(--dme-accent) 50%, transparent);
+}
+
+.dme-reading .dme-code-block-wrap .dme-code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Live Preview Fenced Code Lines */
+.dme-editor .cm-lp-codeblock-line {
+  background-color: var(--dme-code-bg);
+  font-family: var(--dme-font-mono);
+  font-size: 0.9em;
+  padding-left: 0.7em;
+  padding-right: 0.7em;
+}
+
+.dme-editor .cm-lp-codeblock-first {
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+  padding-top: 0.35em;
+}
+
+.dme-editor .cm-lp-codeblock-last {
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+  padding-bottom: 0.35em;
+}
+
+.dme-editor .cm-lp-codeblock-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+  font-family: var(--dme-font-sans);
+  font-size: 0.8em;
+  vertical-align: middle;
+}
+
+.dme-editor .cm-lp-codeblock-lang {
+  font-family: var(--dme-font-mono);
+  font-size: 0.9em;
+  color: var(--dme-muted);
+}
+
+/* Semantic Syntax Highlighting Tokens (light & dark theme adaptive) */
+.dme-root .dme-tok-keyword {
+  color: color-mix(in srgb, #9333ea 80%, var(--dme-text));
+  font-weight: 600;
+}
+
+.dme-root .dme-tok-string {
+  color: color-mix(in srgb, #15803d 82%, var(--dme-text));
+}
+
+.dme-root .dme-tok-number,
+.dme-root .dme-tok-bool {
+  color: color-mix(in srgb, #c2410c 82%, var(--dme-text));
+}
+
+.dme-root .dme-tok-comment {
+  color: var(--dme-muted);
+  font-style: italic;
+}
+
+.dme-root .dme-tok-function {
+  color: color-mix(in srgb, #2563eb 82%, var(--dme-text));
+}
+
+.dme-root .dme-tok-type {
+  color: color-mix(in srgb, #0f766e 82%, var(--dme-text));
+}
+
+.dme-root .dme-tok-property {
+  color: color-mix(in srgb, #0369a1 80%, var(--dme-text));
+}
+
+.dme-root .dme-tok-operator {
+  color: color-mix(in srgb, var(--dme-accent) 75%, var(--dme-text));
+}
+
+.dme-root .dme-tok-regexp {
+  color: color-mix(in srgb, #be123c 80%, var(--dme-text));
+}
+
+.dme-root .dme-tok-meta {
+  color: var(--dme-muted);
+}
+
+.dme-root .dme-tok-punctuation {
+  opacity: 0.78;
+}
+
+/* KaTeX Math (Inline & Block) */
+.dme-root .dme-math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+  padding: 0 2px;
+}
+
+.dme-editor .cm-lp-math-inline {
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.dme-editor .cm-lp-math-inline:hover {
+  background-color: color-mix(in srgb, var(--dme-accent) 12%, transparent);
+}
+
+.dme-root .dme-math-block {
+  margin: 0.75em 0;
+  padding: 0.65em 0.9em;
+  border-radius: 8px;
+  text-align: center;
+  overflow-x: auto;
+}
+
+.dme-editor .cm-lp-math-block:not(.is-readonly) {
+  cursor: pointer;
+}
+
+.dme-editor .cm-lp-math-block:not(.is-readonly):hover {
+  background-color: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.dme-root .dme-math-fallback {
+  font-family: var(--dme-font-mono);
+  font-size: 0.9em;
+  color: var(--dme-muted);
+}
+
+.dme-root .dme-math-error {
+  color: #dc2626;
+  font-family: var(--dme-font-mono);
+  font-size: 0.88em;
 }

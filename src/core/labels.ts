@@ -1,4 +1,28 @@
-import type { EditorLabels } from './types';
+import type { EditorFeatures, EditorLabels } from './types';
+
+export const DEFAULT_EDITOR_FEATURES: Readonly<Required<EditorFeatures>> = {
+  tables: true,
+  mermaid: true,
+  math: true,
+  callouts: true,
+  codeHighlight: true,
+};
+
+export function resolveEditorFeatures(
+  features?: EditorFeatures
+): Required<EditorFeatures> {
+  if (!features) {
+    return { ...DEFAULT_EDITOR_FEATURES };
+  }
+  return {
+    tables: features.tables ?? DEFAULT_EDITOR_FEATURES.tables,
+    mermaid: features.mermaid ?? DEFAULT_EDITOR_FEATURES.mermaid,
+    math: features.math ?? DEFAULT_EDITOR_FEATURES.math,
+    callouts: features.callouts ?? DEFAULT_EDITOR_FEATURES.callouts,
+    codeHighlight:
+      features.codeHighlight ?? DEFAULT_EDITOR_FEATURES.codeHighlight,
+  };
+}
 
 export const DEFAULT_EDITOR_LABELS: Readonly<Required<EditorLabels>> = {
   placeholder: '写点什么… 支持 Markdown 实时预览',
@@ -15,6 +39,14 @@ export const DEFAULT_EDITOR_LABELS: Readonly<Required<EditorLabels>> = {
   wikilinkListAria: '双链补全',
   wikilinkCreatePrefix: '新建并链接',
   todoFabTooltip: '添加/切换待办',
+  copyCode: '复制代码',
+  copiedCode: '已复制',
+  mermaidLoading: '正在渲染图表…',
+  mermaidError: 'Mermaid 渲染失败',
+  mermaidEditHint: '点击编辑',
+  tableEditHint: '点击编辑表格',
+  mathError: '公式渲染失败',
+  calloutToggleAria: '切换折叠',
 };
 
 export function resolveEditorLabels(
@@ -46,6 +78,17 @@ export function resolveEditorLabels(
       labels.wikilinkCreatePrefix ?? DEFAULT_EDITOR_LABELS.wikilinkCreatePrefix,
     todoFabTooltip:
       labels.todoFabTooltip ?? DEFAULT_EDITOR_LABELS.todoFabTooltip,
+    copyCode: labels.copyCode ?? DEFAULT_EDITOR_LABELS.copyCode,
+    copiedCode: labels.copiedCode ?? DEFAULT_EDITOR_LABELS.copiedCode,
+    mermaidLoading:
+      labels.mermaidLoading ?? DEFAULT_EDITOR_LABELS.mermaidLoading,
+    mermaidError: labels.mermaidError ?? DEFAULT_EDITOR_LABELS.mermaidError,
+    mermaidEditHint:
+      labels.mermaidEditHint ?? DEFAULT_EDITOR_LABELS.mermaidEditHint,
+    tableEditHint: labels.tableEditHint ?? DEFAULT_EDITOR_LABELS.tableEditHint,
+    mathError: labels.mathError ?? DEFAULT_EDITOR_LABELS.mathError,
+    calloutToggleAria:
+      labels.calloutToggleAria ?? DEFAULT_EDITOR_LABELS.calloutToggleAria,
   };
 }
 
