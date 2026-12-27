@@ -1,4 +1,5 @@
 export type {
+  EditorFeatures,
   EditorLabels,
   EditorMode,
   InsertMarkdownPayload,
@@ -6,11 +7,38 @@ export type {
 } from './types';
 
 export {
+  DEFAULT_EDITOR_FEATURES,
   DEFAULT_EDITOR_LABELS,
   formatImageErrorLabel,
   formatWikilinkCreateLabel,
+  resolveEditorFeatures,
   resolveEditorLabels,
 } from './labels';
+
+export {
+  createBlockPreviewExtension,
+  type BlockPreviewOptions,
+} from './blockPreview';
+
+export {
+  CALLOUT_ICON_PATHS,
+  createCalloutIconElement,
+  normalizeCalloutType,
+  parseCalloutFromBlockquoteText,
+  parseCalloutHeaderLine,
+  type CalloutType,
+  type ParsedCalloutHeader,
+} from './callout';
+
+export {
+  codeLanguageDescriptions,
+  createCodeHighlightExtension,
+  dmeHighlightStyle,
+  getCachedLanguageParser,
+  highlightCodeWithParser,
+  loadLanguageParser,
+  type HighlightToken,
+} from './codeHighlight';
 
 export {
   createFormatCommandsExtension,
@@ -33,6 +61,7 @@ export {
   createHeadingFoldExtension,
   externalFoldSyncAnnotation,
   parseMarkdownHeadings,
+  parseMarkdownHeadingsFromString,
   type HeadingFoldOptions,
   type MarkdownHeadingSection,
 } from './headingFold';
@@ -63,6 +92,32 @@ export {
   type HighlightMatch,
   type LivePreviewOptions,
 } from './livePreview';
+
+export {
+  KATEX_SAFE_OPTIONS,
+  parseBlockMathInDoc,
+  parseInlineMathInLine,
+  renderKatexToElement,
+  type BlockMathMatch,
+  type InlineMathMatch,
+} from './math';
+
+export {
+  clearMermaidCache,
+  renderMermaidSvg,
+  sanitizeSvgToElement,
+} from './mermaid';
+
+export {
+  parseGfmTableText,
+  parseTableDelimiterAlignments,
+  renderInlineMarkdownToDom,
+  type DomInlineRenderOptions,
+  type ParsedGfmTable,
+  type ParsedTableCell,
+  type ParsedTableRow,
+  type TableColumnAlign,
+} from './tableParser';
 
 export {
   createTodoExtension,

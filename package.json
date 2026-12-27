@@ -1,6 +1,6 @@
 {
   "name": "@daybreakerx/markdown-editor",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Obsidian-style Live Preview and XSS-safe Reading Mode Markdown editor built on CodeMirror 6 and Lezer for React 19.",
   "license": "LicenseRef-MITNC-1.0",
   "type": "module",
@@ -48,6 +48,12 @@
     "build": "tsup",
     "check": "pnpm typecheck && pnpm test && pnpm build"
   },
+  "dependencies": {
+    "@codemirror/language-data": "^6.5.2",
+    "@lezer/highlight": "^1.2.5",
+    "katex": "^0.19.2",
+    "pele": "^1.13.0"
+  },
   "peerDependencies": {
     "@codemirror/commands": "^6.0.0",
     "@codemirror/lang-markdown": "^6.0.0",
@@ -68,6 +74,7 @@
     "@lezer/common": "^1.2.3",
     "@lezer/markdown": "^1.4.2",
     "@testing-library/react": "^16.3.0",
+    "@types/katex": "^0.16.8",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",

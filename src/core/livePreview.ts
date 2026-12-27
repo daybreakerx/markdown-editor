@@ -9,6 +9,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
+import { createBlockPreviewExtension } from './blockPreview';
 import {
   createFrontmatterExtension,
   parseFrontmatterBlock,
@@ -19,8 +20,13 @@ import {
   isSvgDataImageSrc,
   parseImagesInLine,
 } from './images';
-import { formatImageErrorLabel, resolveEditorLabels } from './labels';
-import type { EditorLabels } from './types';
+import {
+  formatImageErrorLabel,
+  resolveEditorFeatures,
+  resolveEditorLabels,
+} from './labels';
+import { parseInlineMathInLine, renderKatexToElement } from './math';
+import type { EditorFeatures, EditorLabels } from './types';
 import {
   buildWikilinkDecorations,
   isPositionInCode,
@@ -42,6 +48,10 @@ export interface LivePreviewOptions {
   getAllowSvgImages?: () => boolean;
   /** Dynamic getter for localized UI labels. */
   getLabels?: () => Required<EditorLabels>;
+  /** Feature toggles for rich preview blocks. */
+  features?: EditorFeatures;
+  /** Dynamic getter for feature toggles (overrides static `features`). */
+  getFeatures?: () => Required<EditorFeatures>;
 }
 
 /** Lightweight effect used to force decoration recomputation (e.g. note list or labels changes). */
@@ -524,6 +534,207 @@ function buildImageDecorations(
   return decos;
 }
 
+class InlineMathWidget extends WidgetType {
+  constructor(
+    private readonly tex: string,
+    private readonly from: number,
+    private readonly readOnly: boolean,
+    private readonly errorLabel: string
+  ) {
+    super();
+  }
+
+  eq(other: InlineMathWidget): boolean {
+    return (
+      other.tex === this.tex &&
+      other.from === this.from &&
+      other.readOnly === this.readOnly &&
+      other.errorLabel === this.errorLabel
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-lp-math-inline dme-math-inline';
+    span.dataset.mathInline = 'true';
+    span.textContent = `$${this.tex}$`;
+
+    const isDisposed = () => span.dataset.lpDisposed === '1';
+
+    void renderKatexToElement(this.tex, false, document)
+      .then((el) => {
+        if (isDisposed()) return;
+        span.replaceChildren(el);
+        view.requestMeasure();
+      })
+      .catch(() => {
+        if (isDisposed()) return;
+        span.classList.add('is-error');
+        span.title = this.errorLabel;
+      });
+
+    if (!this.readOnly) {
+      span.addEventListener('mousedown', (event) => {
+        if (event.button !== 0 || view.state.readOnly) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const pos = Math.max(0, Math.min(this.from + 1, view.state.doc.length));
+        view.dispatch({
+          selection: { anchor: pos },
+          scrollIntoView: true,
+        });
+        view.focus();
+      });
+    }
+
+    return span;
+  }
+
+  destroy(dom: HTMLElement): void {
+    dom.dataset.lpDisposed = '1';
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class CodeBlockToolbarWidget extends WidgetType {
+  constructor(
+    private readonly language: string,
+    private readonly code: string,
+    private readonly copyLabel: string,
+    private readonly copiedLabel: string
+  ) {
+    super();
+  }
+
+  eq(other: CodeBlockToolbarWidget): boolean {
+    return (
+      other.language === this.language &&
+      other.code === this.code &&
+      other.copyLabel === this.copyLabel &&
+      other.copiedLabel === this.copiedLabel
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const bar = document.createElement('span');
+    bar.className = 'cm-lp-codeblock-toolbar';
+    bar.setAttribute('contenteditable', 'false');
+
+    if (this.language) {
+      const langBadge = document.createElement('span');
+      langBadge.className = 'cm-lp-codeblock-lang';
+      langBadge.textContent = this.language;
+      bar.appendChild(langBadge);
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cm-lp-codeblock-copy';
+    btn.textContent = this.copyLabel;
+    btn.setAttribute('aria-label', this.copyLabel);
+
+    let resetTimer: ReturnType<typeof setTimeout> | null = null;
+    btn.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const write = navigator.clipboard?.writeText;
+      if (typeof write === 'function') {
+        void Promise.resolve(write.call(navigator.clipboard, this.code))
+          .then(() => {
+            btn.textContent = this.copiedLabel;
+            btn.classList.add('is-copied');
+            if (resetTimer !== null) clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+              btn.textContent = this.copyLabel;
+              btn.classList.remove('is-copied');
+              resetTimer = null;
+            }, 1500);
+          })
+          .catch(() => {});
+      }
+    });
+
+    bar.appendChild(btn);
+    return bar;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function buildInlineMathDecorations(
+  state: EditorState,
+  visibleRanges: readonly { from: number; to: number }[],
+  frontmatter: { from: number; to: number } | null,
+  excludedRanges: readonly { from: number; to: number }[],
+  labels: Required<EditorLabels>
+): Range<Decoration>[] {
+  const decos: Range<Decoration>[] = [];
+  const visitedLines = new Set<number>();
+
+  for (const { from, to } of visibleRanges) {
+    const startLine = state.doc.lineAt(from).number;
+    const endLine = state.doc.lineAt(to).number;
+
+    for (let lineNumber = startLine; lineNumber <= endLine; lineNumber += 1) {
+      if (visitedLines.has(lineNumber)) continue;
+      visitedLines.add(lineNumber);
+
+      const line = state.doc.line(lineNumber);
+      if (
+        frontmatter &&
+        line.from < frontmatter.to &&
+        line.to > frontmatter.from
+      ) {
+        continue;
+      }
+
+      const matches = parseInlineMathInLine(line.text, line.from);
+      for (const match of matches) {
+        if (
+          frontmatter &&
+          match.from < frontmatter.to &&
+          match.to > frontmatter.from
+        ) {
+          continue;
+        }
+        if (selectionIntersects(state, match.from, match.to)) continue;
+        if (
+          isPositionInCode(state, match.from) ||
+          isPositionInCode(state, match.to - 1)
+        ) {
+          continue;
+        }
+        if (
+          excludedRanges.some(
+            (range) => match.from < range.to && match.to > range.from
+          )
+        ) {
+          continue;
+        }
+
+        decos.push(
+          Decoration.replace({
+            widget: new InlineMathWidget(
+              match.tex,
+              match.from,
+              state.readOnly,
+              labels.mathError
+            ),
+          }).range(match.from, match.to)
+        );
+      }
+    }
+  }
+
+  return decos;
+}
+
 function buildDecorations(
   view: EditorView,
   options: LivePreviewOptions
@@ -532,6 +743,9 @@ function buildDecorations(
   const decos: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
   const labels = options.getLabels ? options.getLabels() : resolveEditorLabels();
+  const features = options.getFeatures
+    ? options.getFeatures()
+    : resolveEditorFeatures(options.features);
   const allowSvgImages = options.getAllowSvgImages
     ? options.getAllowSvgImages()
     : Boolean(options.allowSvgImages);
@@ -560,6 +774,51 @@ function buildDecorations(
         }
 
         if (name === 'Image') {
+          return false;
+        }
+
+        // 0. Fenced code block styling & copy toolbar
+        if (name === 'FencedCode') {
+          const infoNode = node.node.getChild('CodeInfo');
+          const lang = infoNode
+            ? state.sliceDoc(infoNode.from, infoNode.to).trim()
+            : '';
+          const isCollapsedMermaid =
+            features.mermaid &&
+            lang.toLowerCase() === 'mermaid' &&
+            (state.readOnly || !selectionIntersects(state, node.from, node.to));
+
+          if (!isCollapsedMermaid && features.codeHighlight) {
+            const startLine = state.doc.lineAt(node.from).number;
+            const endLine = state.doc.lineAt(
+              Math.min(node.to, state.doc.length)
+            ).number;
+            for (let ln = startLine; ln <= endLine; ln += 1) {
+              const line = state.doc.line(ln);
+              const classes = ['cm-lp-codeblock-line'];
+              if (ln === startLine) classes.push('cm-lp-codeblock-first');
+              if (ln === endLine) classes.push('cm-lp-codeblock-last');
+              decos.push(
+                Decoration.line({ class: classes.join(' ') }).range(line.from)
+              );
+            }
+            const textNode = node.node.getChild('CodeText');
+            const codeText = textNode
+              ? state.sliceDoc(textNode.from, textNode.to)
+              : '';
+            const firstLine = state.doc.line(startLine);
+            decos.push(
+              Decoration.widget({
+                widget: new CodeBlockToolbarWidget(
+                  lang,
+                  codeText,
+                  labels.copyCode,
+                  labels.copiedCode
+                ),
+                side: 1,
+              }).range(firstLine.to)
+            );
+          }
           return false;
         }
 
@@ -802,9 +1061,24 @@ function buildDecorations(
     highlightExcludedRanges
   );
 
+  const inlineMathExcludedRanges = [
+    ...highlightExcludedRanges,
+    ...highlightDecos.map((deco) => ({ from: deco.from, to: deco.to })),
+  ];
+  const inlineMathDecos = features.math
+    ? buildInlineMathDecorations(
+        state,
+        view.visibleRanges,
+        frontmatterRange,
+        inlineMathExcludedRanges,
+        labels
+      )
+    : [];
+
   decos.push(...filteredWikilinkDecos);
   decos.push(...imageDecos);
   decos.push(...highlightDecos);
+  decos.push(...inlineMathDecos);
 
   return Decoration.set(decos, true);
 }
@@ -886,6 +1160,16 @@ export function createLivePreviewExtension(
     createFrontmatterExtension({
       onOpenWikilink: options.onOpenWikilink,
       getLabels: options.getLabels,
+    }),
+    createBlockPreviewExtension({
+      onOpenLink: options.onOpenLink,
+      onOpenWikilink: options.onOpenWikilink,
+      getLabels: options.getLabels,
+      getFeatures:
+        options.getFeatures ??
+        (() => resolveEditorFeatures(options.features)),
+      isRefreshEffect: (effect) =>
+        effect.is(refreshLivePreviewEffect as never),
     }),
   ];
 }

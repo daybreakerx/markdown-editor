@@ -1,12 +1,25 @@
 import { markdownLanguage } from '@codemirror/lang-markdown';
-import type { SyntaxNode } from '@lezer/common';
+import type { Parser, SyntaxNode } from '@lezer/common';
 import {
+  forwardRef,
   Fragment,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
+import {
+  CALLOUT_ICON_PATHS,
+  parseCalloutFromBlockquoteText,
+  type CalloutType,
+  type ParsedCalloutHeader,
+} from '../core/callout';
+import {
+  getCachedLanguageParser,
+  highlightCodeWithParser,
+  loadLanguageParser,
+} from '../core/codeHighlight';
 import {
   parseFrontmatterBlock,
   type FrontmatterProperty,
@@ -18,13 +31,24 @@ import {
   parseImagesInLine,
   type ImageMatch,
 } from '../core/images';
-import { formatImageErrorLabel, resolveEditorLabels } from '../core/labels';
+import {
+  formatImageErrorLabel,
+  resolveEditorFeatures,
+  resolveEditorLabels,
+} from '../core/labels';
 import {
   isSafeHttpUrl,
   parseHighlightsInLine,
   type HighlightMatch,
 } from '../core/livePreview';
-import type { EditorLabels } from '../core/types';
+import {
+  parseInlineMathInLine,
+  renderKatexToElement,
+  type InlineMathMatch,
+} from '../core/math';
+import { renderMermaidSvg, sanitizeSvgToElement } from '../core/mermaid';
+import { parseTableDelimiterAlignments } from '../core/tableParser';
+import type { EditorFeatures, EditorLabels } from '../core/types';
 import {
   normalizeWikilinkTitle,
   parseWikilinksInLine,
@@ -36,6 +60,7 @@ export interface MarkdownReadingViewProps {
   className?: string;
   allowSvgImages?: boolean;
   labels?: EditorLabels;
+  features?: EditorFeatures;
   noteTitles?: string[];
   onOpenLink?: (url: string) => void;
   onOpenWikilink?: (target: string) => void;
@@ -165,6 +190,375 @@ function ReadingImage({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Mermaid Reading Block (lazy Pele + DOMParser sanitizer, zero innerHTML)
+// ---------------------------------------------------------------------------
+
+interface ReadingMermaidBlockProps {
+  source: string;
+  labels: Required<EditorLabels>;
+  sourceLine?: number;
+}
+
+function ReadingMermaidBlock({
+  source,
+  labels,
+  sourceLine,
+}: ReadingMermaidBlockProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(
+    'loading'
+  );
+  const [errorMessage, setErrorMessage] = useState<string>('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setStatus('loading');
+    setErrorMessage('');
+
+    void renderMermaidSvg(source)
+      .then((svgMarkup) => {
+        if (cancelled) return;
+        const svgEl = sanitizeSvgToElement(svgMarkup, document);
+        if (!svgEl) {
+          setStatus('error');
+          setErrorMessage('');
+          return;
+        }
+        if (containerRef.current) {
+          containerRef.current.replaceChildren(svgEl);
+        }
+        setStatus('loaded');
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setStatus('error');
+        setErrorMessage(err instanceof Error ? err.message : '');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [source]);
+
+  return (
+    <div
+      className={`dme-mermaid-block${
+        status === 'error'
+          ? ' is-error'
+          : status === 'loaded'
+            ? ' is-loaded'
+            : ''
+      }`}
+      data-source-line={sourceLine}
+    >
+      {status === 'loading' ? (
+        <div className="dme-mermaid-loading">{labels.mermaidLoading}</div>
+      ) : null}
+      <div
+        ref={containerRef}
+        className="dme-mermaid-body"
+        hidden={status !== 'loaded'}
+      />
+      {status === 'error' ? (
+        <div className="dme-mermaid-error">
+          <div className="dme-mermaid-error-title">
+            {errorMessage
+              ? `${labels.mermaidError}: ${errorMessage}`
+              : labels.mermaidError}
+          </div>
+          <pre className="dme-mermaid-error-source">
+            <code>{source}</code>
+          </pre>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// KaTeX Reading Components (lazy KaTeX, zero dangerouslySetInnerHTML)
+// ---------------------------------------------------------------------------
+
+interface ReadingMathProps {
+  tex: string;
+  labels: Required<EditorLabels>;
+  sourceLine?: number;
+}
+
+function ReadingInlineMath({ tex, labels }: ReadingMathProps) {
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(
+    'loading'
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setStatus('loading');
+    void renderKatexToElement(tex, false, document)
+      .then((el) => {
+        if (cancelled) return;
+        hostRef.current?.replaceChildren(el);
+        setStatus('loaded');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tex]);
+
+  return (
+    <span
+      className={`dme-math-inline${status === 'error' ? ' is-error' : ''}`}
+      title={status === 'error' ? labels.mathError : undefined}
+    >
+      {status !== 'loaded' ? `$${tex}$` : null}
+      <span ref={hostRef} hidden={status !== 'loaded'} />
+    </span>
+  );
+}
+
+function ReadingMathBlock({ tex, labels, sourceLine }: ReadingMathProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(
+    'loading'
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setStatus('loading');
+    void renderKatexToElement(tex, true, document)
+      .then((el) => {
+        if (cancelled) return;
+        hostRef.current?.replaceChildren(el);
+        setStatus('loaded');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tex]);
+
+  return (
+    <div
+      className={`dme-math-block${status === 'error' ? ' is-error' : ''}`}
+      data-source-line={sourceLine}
+    >
+      {status === 'loading' ? (
+        <code className="dme-math-fallback">{tex}</code>
+      ) : null}
+      {status === 'error' ? (
+        <span className="dme-math-error">
+          {labels.mathError}: {tex}
+        </span>
+      ) : null}
+      <div ref={hostRef} hidden={status !== 'loaded'} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Code Block with Lazy Lezer Highlighting & Copy Button (zero innerHTML)
+// ---------------------------------------------------------------------------
+
+interface ReadingCodeBlockProps {
+  code: string;
+  language: string;
+  labels: Required<EditorLabels>;
+  enableHighlight: boolean;
+  sourceLine?: number;
+}
+
+function ReadingCodeBlock({
+  code,
+  language,
+  labels,
+  enableHighlight,
+  sourceLine,
+}: ReadingCodeBlockProps) {
+  const [parser, setParser] = useState<Parser | null>(() => {
+    if (!enableHighlight || !language) return null;
+    return getCachedLanguageParser(language) ?? null;
+  });
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!enableHighlight || !language) {
+      setParser(null);
+      return;
+    }
+    const cached = getCachedLanguageParser(language);
+    if (cached !== undefined) {
+      setParser(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadLanguageParser(language).then((loaded) => {
+      if (!cancelled) {
+        setParser(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [language, enableHighlight]);
+
+  const tokens = useMemo(() => {
+    if (!enableHighlight || !parser) return null;
+    return highlightCodeWithParser(code, parser);
+  }, [code, parser, enableHighlight]);
+
+  const handleCopy = () => {
+    const write = navigator.clipboard?.writeText;
+    if (typeof write !== 'function') return;
+    void Promise.resolve(write.call(navigator.clipboard, code))
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
+  };
+
+  return (
+    <div className="dme-code-block-wrap" data-source-line={sourceLine}>
+      <div className="dme-code-block-header">
+        {language ? (
+          <span className="dme-code-lang">{language}</span>
+        ) : (
+          <span className="dme-code-lang-spacer" />
+        )}
+        <button
+          type="button"
+          className={`dme-code-copy${copied ? ' is-copied' : ''}`}
+          aria-label={copied ? labels.copiedCode : labels.copyCode}
+          onClick={handleCopy}
+        >
+          {copied ? labels.copiedCode : labels.copyCode}
+        </button>
+      </div>
+      <pre className="dme-code-block">
+        <code data-language={language || undefined}>
+          {tokens
+            ? tokens.map((tok, idx) =>
+                tok.className ? (
+                  <span key={idx} className={tok.className}>
+                    {tok.text}
+                  </span>
+                ) : (
+                  <Fragment key={idx}>{tok.text}</Fragment>
+                )
+              )
+            : code}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Obsidian Callout Reading Component
+// ---------------------------------------------------------------------------
+
+interface ReadingCalloutProps {
+  header: ParsedCalloutHeader;
+  titleContent: ReactNode;
+  bodyContent: ReactNode;
+  labels: Required<EditorLabels>;
+  sourceLine?: number;
+}
+
+function CalloutIconSvg({ type }: { type: CalloutType }) {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {CALLOUT_ICON_PATHS[type].map((d, idx) => (
+        <path key={idx} d={d} />
+      ))}
+    </svg>
+  );
+}
+
+function ReadingCallout({
+  header,
+  titleContent,
+  bodyContent,
+  labels,
+  sourceLine,
+}: ReadingCalloutProps) {
+  const collapsible = header.fold !== null;
+  const [collapsed, setCollapsed] = useState(header.fold === '-');
+
+  useEffect(() => {
+    setCollapsed(header.fold === '-');
+  }, [header.fold]);
+
+  const headerInner = (
+    <>
+      <span className="dme-callout-icon">
+        <CalloutIconSvg type={header.normalizedType} />
+      </span>
+      <span className="dme-callout-title">{titleContent}</span>
+      {collapsible ? (
+        <span className="dme-callout-fold" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path
+              d="M3 4.5L6 7.5L9 4.5"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      ) : null}
+    </>
+  );
+
+  return (
+    <div
+      className={`dme-callout dme-callout-${header.normalizedType}${
+        collapsed ? ' is-collapsed' : ''
+      }`}
+      data-callout={header.normalizedType}
+      data-source-line={sourceLine}
+    >
+      {collapsible ? (
+        <button
+          type="button"
+          className="dme-callout-header is-collapsible"
+          aria-expanded={!collapsed}
+          aria-label={`${labels.calloutToggleAria}: ${header.title}`}
+          onClick={() => setCollapsed((prev) => !prev)}
+        >
+          {headerInner}
+        </button>
+      ) : (
+        <div className="dme-callout-header">{headerInner}</div>
+      )}
+      {!collapsed && bodyContent ? (
+        <div className="dme-callout-content">{bodyContent}</div>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Frontmatter Card
+// ---------------------------------------------------------------------------
+
 interface ReadingFrontmatterCardProps {
   properties: FrontmatterProperty[];
   labels: Required<EditorLabels>;
@@ -211,7 +605,11 @@ function ReadingFrontmatterCard({
   onOpenWikilink,
 }: ReadingFrontmatterCardProps) {
   return (
-    <section className="dme-frontmatter-card" aria-label={labels.frontmatterTitle}>
+    <section
+      className="dme-frontmatter-card"
+      aria-label={labels.frontmatterTitle}
+      data-source-line={1}
+    >
       <div className="dme-frontmatter-head">
         <span className="dme-frontmatter-title">{labels.frontmatterTitle}</span>
       </div>
@@ -271,9 +669,40 @@ function ReadingFrontmatterCard({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Line offset mapping helper
+// ---------------------------------------------------------------------------
+
+function buildLineStarts(text: string): number[] {
+  const starts: number[] = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\n') {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function offsetToLineNumber(lineStarts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lineStarts[mid]! <= offset) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return Math.max(1, lo);
+}
+
 interface RenderContext {
   source: string;
+  lineStarts: readonly number[];
+  lineOffset: number;
   labels: Required<EditorLabels>;
+  features: Required<EditorFeatures>;
   allowSvgImages: boolean;
   existingTitles: ReadonlySet<string> | null;
   onOpenLink?: (url: string) => void;
@@ -281,6 +710,10 @@ interface RenderContext {
   resolveImageSrc?: (src: string) => Promise<string | null>;
   onToggleTask?: (taskIndex: number, nextChecked: boolean) => void;
   taskCounter: { current: number };
+}
+
+function getSourceLine(ctx: RenderContext, offset: number): number {
+  return ctx.lineOffset + offsetToLineNumber(ctx.lineStarts, offset);
 }
 
 function getDirectChildren(node: SyntaxNode): SyntaxNode[] {
@@ -333,7 +766,8 @@ type InlineToken =
   | { kind: 'node'; from: number; to: number; node: SyntaxNode }
   | { kind: 'image'; from: number; to: number; match: ImageMatch }
   | { kind: 'wikilink'; from: number; to: number; match: WikilinkMatch }
-  | { kind: 'highlight'; from: number; to: number; match: HighlightMatch };
+  | { kind: 'highlight'; from: number; to: number; match: HighlightMatch }
+  | { kind: 'math'; from: number; to: number; match: InlineMathMatch };
 
 const MEANINGFUL_INLINE_NODES = new Set([
   'InlineCode',
@@ -370,7 +804,6 @@ function renderInlineRange(
 ): ReactNode[] {
   if (from >= to) return [];
 
-  // Keep only meaningful Lezer nodes inside [from, to)
   const lezerNodes = candidateNodes.filter((n) => {
     if (n.from < from || n.to > to) return false;
     if (!MEANINGFUL_INLINE_NODES.has(n.name)) return false;
@@ -378,7 +811,6 @@ function renderInlineRange(
     return true;
   });
 
-  // Protected ranges where custom line scanners (images, wikilinks, highlights) must not match
   const atomicRanges: { from: number; to: number }[] = lezerNodes
     .filter((n) => ATOMIC_INLINE_NODES.has(n.name) || n.name === 'Link')
     .map((n) => ({ from: n.from, to: n.to }));
@@ -390,7 +822,7 @@ function renderInlineRange(
       n.name === 'Strikethrough'
   );
 
-  // 1. Scan images (both ![alt](src) and ![[src|width]])
+  // 1. Scan images
   const imageMatches = scanByLines(
     ctx.source,
     from,
@@ -403,20 +835,32 @@ function renderInlineRange(
     ...imageMatches.map((m) => ({ from: m.from, to: m.to })),
   ];
 
-  // 2. Scan wikilinks ([[target|alias]])
+  // 2. Scan inline math (`$...$`)
+  const mathMatches = ctx.features.math
+    ? scanByLines(ctx.source, from, to, parseInlineMathInLine).filter(
+        (m) => !overlapsAny(m.from, m.to, protectedAfterImages)
+      )
+    : [];
+
+  const protectedAfterMath = [
+    ...protectedAfterImages,
+    ...mathMatches.map((m) => ({ from: m.from, to: m.to })),
+  ];
+
+  // 3. Scan wikilinks
   const wikilinkMatches = scanByLines(
     ctx.source,
     from,
     to,
     parseWikilinksInLine
-  ).filter((m) => !overlapsAny(m.from, m.to, protectedAfterImages));
+  ).filter((m) => !overlapsAny(m.from, m.to, protectedAfterMath));
 
   const protectedAfterWikilinks = [
-    ...protectedAfterImages,
+    ...protectedAfterMath,
     ...wikilinkMatches.map((m) => ({ from: m.from, to: m.to })),
   ];
 
-  // 3. Scan highlights (==text==)
+  // 4. Scan highlights
   const highlightMatches = scanByLines(
     ctx.source,
     from,
@@ -424,7 +868,6 @@ function renderInlineRange(
     parseHighlightsInLine
   ).filter((m) => {
     if (overlapsAny(m.from, m.to, protectedAfterWikilinks)) return false;
-    // Skip highlights that partially cross a formatting node boundary
     const crossesFormat = formatNodes.some(
       (n) =>
         (m.from < n.from && m.to > n.from && m.to < n.to) ||
@@ -446,6 +889,12 @@ function renderInlineRange(
       to: match.to,
       match,
     })),
+    ...mathMatches.map((match) => ({
+      kind: 'math' as const,
+      from: match.from,
+      to: match.to,
+      match,
+    })),
     ...wikilinkMatches.map((match) => ({
       kind: 'wikilink' as const,
       from: match.from,
@@ -460,7 +909,6 @@ function renderInlineRange(
     })),
   ];
 
-  // Keep only top-level tokens (not strictly contained inside another token)
   const topTokens = allTokens
     .filter(
       (token) => !allTokens.some((other) => isContainedIn(token, other))
@@ -490,6 +938,18 @@ function renderInlineRange(
           allowSvgImages={ctx.allowSvgImages}
           labels={ctx.labels}
           resolveImageSrc={ctx.resolveImageSrc}
+        />
+      );
+      cursor = token.to;
+      continue;
+    }
+
+    if (token.kind === 'math') {
+      output.push(
+        <ReadingInlineMath
+          key={tokenKey}
+          tex={token.match.tex}
+          labels={ctx.labels}
         />
       );
       cursor = token.to;
@@ -536,7 +996,6 @@ function renderInlineRange(
       continue;
     }
 
-    // Lezer node
     const { node } = token;
     const name = node.name;
 
@@ -554,7 +1013,6 @@ function renderInlineRange(
         </code>
       );
     } else if (name === 'HTMLTag') {
-      // Strictly escape raw HTML tags as plain text (zero XSS)
       output.push(
         <Fragment key={tokenKey}>
           {ctx.source.slice(node.from, node.to)}
@@ -693,7 +1151,8 @@ function renderHeading(
   node: SyntaxNode,
   level: 1 | 2 | 3 | 4 | 5 | 6,
   ctx: RenderContext,
-  key: string
+  key: string,
+  sourceLine?: number
 ): ReactNode {
   const children = getDirectChildren(node);
   let contentFrom = node.from;
@@ -753,37 +1212,37 @@ function renderHeading(
   switch (level) {
     case 1:
       return (
-        <h1 key={key} className={className}>
+        <h1 key={key} className={className} data-source-line={sourceLine}>
           {content}
         </h1>
       );
     case 2:
       return (
-        <h2 key={key} className={className}>
+        <h2 key={key} className={className} data-source-line={sourceLine}>
           {content}
         </h2>
       );
     case 3:
       return (
-        <h3 key={key} className={className}>
+        <h3 key={key} className={className} data-source-line={sourceLine}>
           {content}
         </h3>
       );
     case 4:
       return (
-        <h4 key={key} className={className}>
+        <h4 key={key} className={className} data-source-line={sourceLine}>
           {content}
         </h4>
       );
     case 5:
       return (
-        <h5 key={key} className={className}>
+        <h5 key={key} className={className} data-source-line={sourceLine}>
           {content}
         </h5>
       );
     default:
       return (
-        <h6 key={key} className={className}>
+        <h6 key={key} className={className} data-source-line={sourceLine}>
           {content}
         </h6>
       );
@@ -799,7 +1258,6 @@ function renderListItem(
     (c) => c.name !== 'ListMark'
   );
 
-  // Detect GFM Task node (direct child or nested inside first Paragraph)
   let taskNode: SyntaxNode | null = null;
   let taskParentParagraph: SyntaxNode | null = null;
 
@@ -879,13 +1337,12 @@ function renderListItem(
           </span>
         </div>
         {remainingBlocks.length > 0
-          ? renderBlockList(remainingBlocks, ctx, `${key}-sub`)
+          ? renderBlockList(remainingBlocks, ctx, `${key}-sub`, false)
           : null}
       </li>
     );
   }
 
-  // Regular list item: if single Paragraph, render inline content cleanly
   if (children.length === 1 && children[0]?.name === 'Paragraph') {
     const p = children[0];
     return (
@@ -897,7 +1354,7 @@ function renderListItem(
 
   return (
     <li key={key} className="dme-list-item">
-      {renderBlockList(children, ctx, `${key}-b`)}
+      {renderBlockList(children, ctx, `${key}-b`, false)}
     </li>
   );
 }
@@ -905,11 +1362,19 @@ function renderListItem(
 function renderTable(
   tableNode: SyntaxNode,
   ctx: RenderContext,
-  key: string
+  key: string,
+  sourceLine?: number
 ): ReactNode {
   const children = getDirectChildren(tableNode);
   const headerNode = children.find((c) => c.name === 'TableHeader');
+  const delimiterNode = children.find((c) => c.name === 'TableDelimiter');
   const rowNodes = children.filter((c) => c.name === 'TableRow');
+
+  const alignments = delimiterNode
+    ? parseTableDelimiterAlignments(
+        ctx.source.slice(delimiterNode.from, delimiterNode.to)
+      )
+    : [];
 
   const renderCells = (
     rowNode: SyntaxNode,
@@ -925,16 +1390,22 @@ function renderTable(
         ctx,
         `${rowKey}-c${idx}`
       );
+      const align = alignments[idx];
+      const style = align ? { textAlign: align } : undefined;
       return cellTag === 'th' ? (
-        <th key={`${rowKey}-c${idx}`}>{content}</th>
+        <th key={`${rowKey}-c${idx}`} style={style}>
+          {content}
+        </th>
       ) : (
-        <td key={`${rowKey}-c${idx}`}>{content}</td>
+        <td key={`${rowKey}-c${idx}`} style={style}>
+          {content}
+        </td>
       );
     });
   };
 
   return (
-    <div key={key} className="dme-table-wrap">
+    <div key={key} className="dme-table-wrap" data-source-line={sourceLine}>
       <table className="dme-table">
         {headerNode ? (
           <thead>
@@ -955,12 +1426,22 @@ function renderTable(
   );
 }
 
+function extractBlockMathFromParagraph(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('$$') || !trimmed.endsWith('$$')) return null;
+  if (trimmed.length <= 4) return null;
+  const inner = trimmed.slice(2, -2).trim();
+  return inner.length > 0 && !inner.includes('$$') ? inner : null;
+}
+
 function renderBlockNode(
   node: SyntaxNode,
   ctx: RenderContext,
-  key: string
+  key: string,
+  isTopLevel: boolean
 ): ReactNode {
   const name = node.name;
+  const sourceLine = isTopLevel ? getSourceLine(ctx, node.from) : undefined;
 
   if (name.startsWith('ATXHeading')) {
     const rawLevel = Number.parseInt(name.slice('ATXHeading'.length), 10);
@@ -971,15 +1452,31 @@ function renderBlockNode(
       | 4
       | 5
       | 6;
-    return renderHeading(node, level, ctx, key);
+    return renderHeading(node, level, ctx, key, sourceLine);
   }
 
-  if (name === 'SetextHeading1') return renderHeading(node, 1, ctx, key);
-  if (name === 'SetextHeading2') return renderHeading(node, 2, ctx, key);
+  if (name === 'SetextHeading1')
+    return renderHeading(node, 1, ctx, key, sourceLine);
+  if (name === 'SetextHeading2')
+    return renderHeading(node, 2, ctx, key, sourceLine);
 
   if (name === 'Paragraph') {
+    if (ctx.features.math) {
+      const raw = ctx.source.slice(node.from, node.to);
+      const blockTex = extractBlockMathFromParagraph(raw);
+      if (blockTex !== null) {
+        return (
+          <ReadingMathBlock
+            key={key}
+            tex={blockTex}
+            labels={ctx.labels}
+            sourceLine={sourceLine}
+          />
+        );
+      }
+    }
     return (
-      <p key={key} className="dme-paragraph">
+      <p key={key} className="dme-paragraph" data-source-line={sourceLine}>
         {renderInlineRange(
           node.from,
           node.to,
@@ -1002,6 +1499,7 @@ function renderBlockNode(
       <ul
         key={key}
         className={isTaskList ? 'dme-list dme-task-list' : 'dme-list'}
+        data-source-line={sourceLine}
       >
         {items.map((item, idx) => renderListItem(item, ctx, `${key}-li${idx}`))}
       </ul>
@@ -1018,7 +1516,10 @@ function renderBlockNode(
       <ol
         key={key}
         className="dme-list dme-ordered-list"
-        start={Number.isFinite(startNum) && startNum !== 1 ? startNum : undefined}
+        start={
+          Number.isFinite(startNum) && startNum !== 1 ? startNum : undefined
+        }
+        data-source-line={sourceLine}
       >
         {items.map((item, idx) => renderListItem(item, ctx, `${key}-li${idx}`))}
       </ol>
@@ -1026,19 +1527,78 @@ function renderBlockNode(
   }
 
   if (name === 'Blockquote') {
+    if (ctx.features.callouts) {
+      const rawQuote = ctx.source.slice(node.from, node.to);
+      const parsedCallout = parseCalloutFromBlockquoteText(rawQuote);
+      if (parsedCallout) {
+        const titleTree = markdownLanguage.parser.parse(
+          parsedCallout.header.title
+        );
+        const titleCtx: RenderContext = {
+          ...ctx,
+          source: parsedCallout.header.title,
+          lineStarts: buildLineStarts(parsedCallout.header.title),
+          lineOffset: 0,
+        };
+        const titleFirst = titleTree.topNode.firstChild;
+        const titleContent = renderInlineRange(
+          0,
+          parsedCallout.header.title.length,
+          titleFirst ? getDirectChildren(titleFirst) : [],
+          titleCtx,
+          `${key}-ct`
+        );
+
+        let bodyContent: ReactNode = null;
+        if (parsedCallout.bodyMarkdown) {
+          const bodyTree = markdownLanguage.parser.parse(
+            parsedCallout.bodyMarkdown
+          );
+          const bodyCtx: RenderContext = {
+            ...ctx,
+            source: parsedCallout.bodyMarkdown,
+            lineStarts: buildLineStarts(parsedCallout.bodyMarkdown),
+            lineOffset: 0,
+          };
+          bodyContent = renderBlockList(
+            getDirectChildren(bodyTree.topNode),
+            bodyCtx,
+            `${key}-cb`,
+            false
+          );
+        }
+
+        return (
+          <ReadingCallout
+            key={key}
+            header={parsedCallout.header}
+            titleContent={titleContent}
+            bodyContent={bodyContent}
+            labels={ctx.labels}
+            sourceLine={sourceLine}
+          />
+        );
+      }
+    }
+
     const innerBlocks = getDirectChildren(node).filter(
       (c) => c.name !== 'QuoteMark'
     );
     return (
-      <blockquote key={key} className="dme-quote">
-        {renderBlockList(innerBlocks, ctx, `${key}-q`)}
+      <blockquote key={key} className="dme-quote" data-source-line={sourceLine}>
+        {renderBlockList(innerBlocks, ctx, `${key}-q`, false)}
       </blockquote>
     );
   }
 
   if (name === 'HorizontalRule') {
     return (
-      <hr key={key} className="dme-hr" aria-label={ctx.labels.hrAria} />
+      <hr
+        key={key}
+        className="dme-hr"
+        aria-label={ctx.labels.hrAria}
+        data-source-line={sourceLine}
+      />
     );
   }
 
@@ -1051,10 +1611,27 @@ function renderBlockNode(
     const code = textNode
       ? ctx.source.slice(textNode.from, textNode.to)
       : '';
+
+    if (ctx.features.mermaid && lang.toLowerCase() === 'mermaid') {
+      return (
+        <ReadingMermaidBlock
+          key={key}
+          source={code}
+          labels={ctx.labels}
+          sourceLine={sourceLine}
+        />
+      );
+    }
+
     return (
-      <pre key={key} className="dme-code-block">
-        <code data-language={lang || undefined}>{code}</code>
-      </pre>
+      <ReadingCodeBlock
+        key={key}
+        code={code}
+        language={lang}
+        labels={ctx.labels}
+        enableHighlight={ctx.features.codeHighlight}
+        sourceLine={sourceLine}
+      />
     );
   }
 
@@ -1065,21 +1642,20 @@ function renderBlockNode(
       .map((line) => line.replace(/^(?: {4}|\t)/, ''))
       .join('\n');
     return (
-      <pre key={key} className="dme-code-block">
+      <pre key={key} className="dme-code-block" data-source-line={sourceLine}>
         <code>{dedented}</code>
       </pre>
     );
   }
 
   if (name === 'Table') {
-    return renderTable(node, ctx, key);
+    return renderTable(node, ctx, key, sourceLine);
   }
 
   if (name === 'HTMLBlock') {
-    // Strictly escape raw HTML blocks as plain text (zero XSS)
     const raw = ctx.source.slice(node.from, node.to);
     return (
-      <pre key={key} className="dme-html-text">
+      <pre key={key} className="dme-html-text" data-source-line={sourceLine}>
         {raw}
       </pre>
     );
@@ -1089,11 +1665,10 @@ function renderBlockNode(
     return null;
   }
 
-  // Safe fallback: render unknown block text escaped
   const fallback = ctx.source.slice(node.from, node.to).trim();
   if (!fallback) return null;
   return (
-    <p key={key} className="dme-paragraph">
+    <p key={key} className="dme-paragraph" data-source-line={sourceLine}>
       {fallback}
     </p>
   );
@@ -1102,10 +1677,11 @@ function renderBlockNode(
 function renderBlockList(
   nodes: SyntaxNode[],
   ctx: RenderContext,
-  keyPrefix: string
+  keyPrefix: string,
+  isTopLevel: boolean
 ): ReactNode[] {
   return nodes.map((node, idx) =>
-    renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`)
+    renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`, isTopLevel)
   );
 }
 
@@ -1114,18 +1690,29 @@ function renderBlockList(
  * Never uses `dangerouslySetInnerHTML`; all HTMLTag/HTMLBlock nodes are rendered
  * as escaped plain text.
  */
-export function MarkdownReadingView({
-  value,
-  className,
-  allowSvgImages = false,
-  labels,
-  noteTitles,
-  onOpenLink,
-  onOpenWikilink,
-  resolveImageSrc,
-  onToggleTask,
-}: MarkdownReadingViewProps) {
+export const MarkdownReadingView = forwardRef<
+  HTMLElement,
+  MarkdownReadingViewProps
+>(function MarkdownReadingView(
+  {
+    value,
+    className,
+    allowSvgImages = false,
+    labels,
+    features,
+    noteTitles,
+    onOpenLink,
+    onOpenWikilink,
+    resolveImageSrc,
+    onToggleTask,
+  },
+  ref
+) {
   const resolvedLabels = useMemo(() => resolveEditorLabels(labels), [labels]);
+  const resolvedFeatures = useMemo(
+    () => resolveEditorFeatures(features),
+    [features]
+  );
 
   const existingTitles = useMemo<ReadonlySet<string> | null>(() => {
     if (!noteTitles) return null;
@@ -1140,14 +1727,22 @@ export function MarkdownReadingView({
     const bodyOffset = frontmatter
       ? frontmatter.to + (normalized[frontmatter.to] === '\n' ? 1 : 0)
       : 0;
+    let lineOffset = 0;
+    for (let i = 0; i < bodyOffset; i += 1) {
+      if (normalized[i] === '\n') lineOffset += 1;
+    }
     const body = normalized.slice(bodyOffset);
+    const lineStarts = buildLineStarts(body);
     const tree = markdownLanguage.parser.parse(body);
-    return { frontmatter, body, tree };
+    return { frontmatter, body, lineStarts, lineOffset, tree };
   }, [value]);
 
   const ctx: RenderContext = {
     source: parsed.body,
+    lineStarts: parsed.lineStarts,
+    lineOffset: parsed.lineOffset,
     labels: resolvedLabels,
+    features: resolvedFeatures,
     allowSvgImages,
     existingTitles,
     onOpenLink,
@@ -1160,7 +1755,8 @@ export function MarkdownReadingView({
   const blocks = renderBlockList(
     getDirectChildren(parsed.tree.topNode),
     ctx,
-    'blk'
+    'blk',
+    true
   );
 
   const rootClassName = className
@@ -1168,7 +1764,7 @@ export function MarkdownReadingView({
     : 'dme-root dme-reading';
 
   return (
-    <article className={rootClassName}>
+    <article ref={ref} className={rootClassName}>
       {parsed.frontmatter ? (
         <ReadingFrontmatterCard
           properties={parsed.frontmatter.properties}
@@ -1179,4 +1775,4 @@ export function MarkdownReadingView({
       <div className="dme-reading-body">{blocks}</div>
     </article>
   );
-}
+});
