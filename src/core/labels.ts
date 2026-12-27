@@ -6,6 +6,7 @@ export const DEFAULT_EDITOR_FEATURES: Readonly<Required<EditorFeatures>> = {
   math: true,
   callouts: true,
   codeHighlight: true,
+  footnotes: true,
 };
 
 export function resolveEditorFeatures(
@@ -21,6 +22,7 @@ export function resolveEditorFeatures(
     callouts: features.callouts ?? DEFAULT_EDITOR_FEATURES.callouts,
     codeHighlight:
       features.codeHighlight ?? DEFAULT_EDITOR_FEATURES.codeHighlight,
+    footnotes: features.footnotes ?? DEFAULT_EDITOR_FEATURES.footnotes,
   };
 }
 
@@ -47,6 +49,8 @@ export const DEFAULT_EDITOR_LABELS: Readonly<Required<EditorLabels>> = {
   tableEditHint: '点击编辑表格',
   mathError: '公式渲染失败',
   calloutToggleAria: '切换折叠',
+  footnotesTitle: 'Footnotes',
+  footnoteBackAria: 'Back to reference',
 };
 
 export function resolveEditorLabels(
@@ -89,6 +93,10 @@ export function resolveEditorLabels(
     mathError: labels.mathError ?? DEFAULT_EDITOR_LABELS.mathError,
     calloutToggleAria:
       labels.calloutToggleAria ?? DEFAULT_EDITOR_LABELS.calloutToggleAria,
+    footnotesTitle:
+      labels.footnotesTitle ?? DEFAULT_EDITOR_LABELS.footnotesTitle,
+    footnoteBackAria:
+      labels.footnoteBackAria ?? DEFAULT_EDITOR_LABELS.footnoteBackAria,
   };
 }
 

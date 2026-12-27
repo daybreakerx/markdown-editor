@@ -3,10 +3,12 @@ import type { Parser, SyntaxNode } from '@lezer/common';
 import {
   forwardRef,
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type ReactNode,
 } from 'react';
 import {
@@ -20,6 +22,13 @@ import {
   highlightCodeWithParser,
   loadLanguageParser,
 } from '../core/codeHighlight';
+import { stripObsidianCommentsPreservingLines } from '../core/comments';
+import {
+  parseFootnoteDefinitions,
+  parseFootnoteRefsInLine,
+  type FootnoteDefinition,
+  type FootnoteRefMatch,
+} from '../core/footnotes';
 import {
   parseFrontmatterBlock,
   type FrontmatterProperty,
@@ -51,6 +60,7 @@ import { renderMermaidSvg, sanitizeSvgToElement } from '../core/mermaid';
 import { parseTableDelimiterAlignments } from '../core/tableParser';
 import type { EditorFeatures, EditorLabels } from '../core/types';
 import {
+  findDocumentAnchorLine,
   normalizeWikilinkTitle,
   parseWikilinksInLine,
   type WikilinkMatch,
@@ -581,13 +591,15 @@ function renderFrontmatterStringWithWikilinks(
     if (match.from > cursor) {
       parts.push(text.slice(cursor, match.from));
     }
+    const rawTarget =
+      match.target === '' && match.heading ? `#${match.heading}` : match.target;
     parts.push(
       <button
-        key={`fm-wl-${i}-${match.target}`}
+        key={`fm-wl-${i}-${rawTarget}`}
         type="button"
         className="dme-frontmatter-wikilink"
-        data-frontmatter-wikilink={match.target}
-        onClick={() => onOpenWikilink?.(match.target)}
+        data-frontmatter-wikilink={rawTarget}
+        onClick={() => onOpenWikilink?.(rawTarget)}
       >
         {match.displayText}
       </button>
@@ -671,7 +683,7 @@ function ReadingFrontmatterCard({
 }
 
 // ---------------------------------------------------------------------------
-// Line offset mapping helper
+// Line offset mapping & Footnote helpers
 // ---------------------------------------------------------------------------
 
 function buildLineStarts(text: string): number[] {
@@ -698,14 +710,100 @@ function offsetToLineNumber(lineStarts: readonly number[], offset: number): numb
   return Math.max(1, lo);
 }
 
+function sanitizeDomIdSegment(id: string): string {
+  return encodeURIComponent(id).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+function collectOrderedFootnotes(
+  body: string,
+  definitions: readonly FootnoteDefinition[]
+): {
+  defById: Map<string, FootnoteDefinition>;
+  indexById: Map<string, number>;
+  orderedDefs: FootnoteDefinition[];
+} {
+  const defById = new Map<string, FootnoteDefinition>();
+  for (const def of definitions) {
+    if (!defById.has(def.id)) {
+      defById.set(def.id, def);
+    }
+  }
+
+  const orderedDefs: FootnoteDefinition[] = [];
+  const indexById = new Map<string, number>();
+
+  if (defById.size === 0) {
+    return { defById, indexById, orderedDefs };
+  }
+
+  const defRanges = definitions.map((d) => ({ from: d.from, to: d.to }));
+  let offset = 0;
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  while (offset <= body.length) {
+    const nl = body.indexOf('\n', offset);
+    const end = nl === -1 ? body.length : nl;
+    const lineText = body.slice(offset, end);
+
+    if (inFence) {
+      const closeRe = new RegExp(
+        `^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`
+      );
+      if (closeRe.test(lineText)) {
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    } else {
+      const fenceMatch = FENCE_OPEN_RE.exec(lineText);
+      if (fenceMatch?.[1]) {
+        inFence = true;
+        fenceChar = fenceMatch[1][0] ?? '`';
+        fenceLen = fenceMatch[1].length;
+      } else if (!defRanges.some((r) => offset >= r.from && offset <= r.to)) {
+        const refs = parseFootnoteRefsInLine(lineText, offset);
+        for (const ref of refs) {
+          if (defById.has(ref.id) && !indexById.has(ref.id)) {
+            const def = defById.get(ref.id)!;
+            orderedDefs.push(def);
+            indexById.set(ref.id, orderedDefs.length);
+          }
+        }
+      }
+    }
+
+    if (nl === -1) break;
+    offset = nl + 1;
+  }
+
+  // Append any defined footnotes not explicitly referenced in the body
+  for (const def of definitions) {
+    if (!indexById.has(def.id)) {
+      orderedDefs.push(def);
+      indexById.set(def.id, orderedDefs.length);
+    }
+  }
+
+  return { defById, indexById, orderedDefs };
+}
+
 interface RenderContext {
   source: string;
+  fullMarkdown: string;
   lineStarts: readonly number[];
   lineOffset: number;
   labels: Required<EditorLabels>;
   features: Required<EditorFeatures>;
   allowSvgImages: boolean;
   existingTitles: ReadonlySet<string> | null;
+  footnoteDefById: ReadonlyMap<string, FootnoteDefinition>;
+  footnoteIndexById: ReadonlyMap<string, number>;
+  footnoteDefRanges: readonly { from: number; to: number }[];
+  onScrollToFootnote?: (id: string) => void;
   onOpenLink?: (url: string) => void;
   onOpenWikilink?: (target: string) => void;
   resolveImageSrc?: (src: string) => Promise<string | null>;
@@ -767,6 +865,7 @@ type InlineToken =
   | { kind: 'node'; from: number; to: number; node: SyntaxNode }
   | { kind: 'image'; from: number; to: number; match: ImageMatch }
   | { kind: 'wikilink'; from: number; to: number; match: WikilinkMatch }
+  | { kind: 'footnote'; from: number; to: number; match: FootnoteRefMatch }
   | { kind: 'highlight'; from: number; to: number; match: HighlightMatch }
   | { kind: 'math'; from: number; to: number; match: InlineMathMatch };
 
@@ -861,14 +960,26 @@ function renderInlineRange(
     ...wikilinkMatches.map((m) => ({ from: m.from, to: m.to })),
   ];
 
-  // 4. Scan highlights
+  // 4. Scan inline footnote references (`[^id]`)
+  const footnoteMatches = ctx.features.footnotes
+    ? scanByLines(ctx.source, from, to, parseFootnoteRefsInLine).filter(
+        (m) => !overlapsAny(m.from, m.to, protectedAfterWikilinks)
+      )
+    : [];
+
+  const protectedAfterFootnotes = [
+    ...protectedAfterWikilinks,
+    ...footnoteMatches.map((m) => ({ from: m.from, to: m.to })),
+  ];
+
+  // 5. Scan highlights
   const highlightMatches = scanByLines(
     ctx.source,
     from,
     to,
     parseHighlightsInLine
   ).filter((m) => {
-    if (overlapsAny(m.from, m.to, protectedAfterWikilinks)) return false;
+    if (overlapsAny(m.from, m.to, protectedAfterFootnotes)) return false;
     const crossesFormat = formatNodes.some(
       (n) =>
         (m.from < n.from && m.to > n.from && m.to < n.to) ||
@@ -898,6 +1009,12 @@ function renderInlineRange(
     })),
     ...wikilinkMatches.map((match) => ({
       kind: 'wikilink' as const,
+      from: match.from,
+      to: match.to,
+      match,
+    })),
+    ...footnoteMatches.map((match) => ({
+      kind: 'footnote' as const,
       from: match.from,
       to: match.to,
       match,
@@ -958,8 +1075,14 @@ function renderInlineRange(
     }
 
     if (token.kind === 'wikilink') {
-      const exists =
-        ctx.existingTitles === null
+      const isSameDocAnchor =
+        token.match.target === '' && token.match.heading.length > 0;
+      const rawTarget = isSameDocAnchor
+        ? `#${token.match.heading}`
+        : token.match.target;
+      const exists = isSameDocAnchor
+        ? findDocumentAnchorLine(ctx.fullMarkdown, token.match.heading) !== null
+        : ctx.existingTitles === null
           ? true
           : ctx.existingTitles.has(normalizeWikilinkTitle(token.match.target));
       output.push(
@@ -967,11 +1090,39 @@ function renderInlineRange(
           key={tokenKey}
           type="button"
           className={`dme-wikilink${exists ? '' : ' dme-wikilink-missing'}`}
-          data-wikilink={token.match.target}
-          onClick={() => ctx.onOpenWikilink?.(token.match.target)}
+          data-wikilink={rawTarget}
+          onClick={() => ctx.onOpenWikilink?.(rawTarget)}
         >
           {token.match.displayText}
         </button>
+      );
+      cursor = token.to;
+      continue;
+    }
+
+    if (token.kind === 'footnote') {
+      const id = token.match.id;
+      const def = ctx.footnoteDefById.get(id);
+      const num = ctx.footnoteIndexById.get(id);
+      const label = num !== undefined ? String(num) : id;
+      const preview = def ? def.content.replace(/\s+/g, ' ').trim() : undefined;
+      const safeId = sanitizeDomIdSegment(id);
+      output.push(
+        <sup
+          key={tokenKey}
+          className="dme-footnote-ref"
+          id={`dme-fnref-${safeId}`}
+          data-footnote-ref={id}
+        >
+          <button
+            type="button"
+            className="dme-footnote-ref-btn"
+            title={preview}
+            onClick={() => ctx.onScrollToFootnote?.(id)}
+          >
+            [{label}]
+          </button>
+        </sup>
       );
       cursor = token.to;
       continue;
@@ -1540,6 +1691,7 @@ function renderBlockNode(
           source: parsedCallout.header.title,
           lineStarts: buildLineStarts(parsedCallout.header.title),
           lineOffset: 0,
+          footnoteDefRanges: [],
         };
         const titleFirst = titleTree.topNode.firstChild;
         const titleContent = renderInlineRange(
@@ -1560,6 +1712,7 @@ function renderBlockNode(
             source: parsedCallout.bodyMarkdown,
             lineStarts: buildLineStarts(parsedCallout.bodyMarkdown),
             lineOffset: 0,
+            footnoteDefRanges: [],
           };
           bodyContent = renderBlockList(
             getDirectChildren(bodyTree.topNode),
@@ -1686,44 +1839,112 @@ function renderBlockList(
       ? parseBlockMathInDoc(ctx.source, 0)
       : [];
 
-  if (blockMathMatches.length === 0) {
-    return nodes.map((node, idx) =>
-      renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`, isTopLevel)
-    );
-  }
-
   const output: ReactNode[] = [];
   const emittedMathIndices = new Set<number>();
 
   for (let idx = 0; idx < nodes.length; idx += 1) {
     const node = nodes[idx]!;
-    const mathIdx = blockMathMatches.findIndex(
-      (m) => node.from >= m.from && node.to <= m.to
-    );
-    if (mathIdx !== -1) {
-      if (!emittedMathIndices.has(mathIdx)) {
-        emittedMathIndices.add(mathIdx);
-        const match = blockMathMatches[mathIdx]!;
-        const sourceLine = isTopLevel
-          ? getSourceLine(ctx, match.from)
-          : undefined;
-        output.push(
-          <ReadingMathBlock
-            key={`${keyPrefix}-math-${mathIdx}-${match.from}`}
-            tex={match.tex}
-            labels={ctx.labels}
-            sourceLine={sourceLine}
-          />
-        );
+
+    // Skip raw footnote definition blocks in the body (they are rendered in the bottom Footnotes section)
+    if (
+      isTopLevel &&
+      ctx.features.footnotes &&
+      ctx.footnoteDefRanges.length > 0 &&
+      overlapsAny(node.from, node.to, ctx.footnoteDefRanges)
+    ) {
+      // If a Paragraph precedes a footnote definition without a blank line, render only the prefix
+      const overlappingDef = ctx.footnoteDefRanges.find(
+        (r) => node.from < r.to && node.to > r.from
+      );
+      if (
+        overlappingDef &&
+        node.name === 'Paragraph' &&
+        node.from < overlappingDef.from
+      ) {
+        const prefixText = ctx.source.slice(node.from, overlappingDef.from).trimEnd();
+        if (prefixText.length > 0) {
+          const trimTo = node.from + prefixText.length;
+          const prefixNodes = getDirectChildren(node).filter(
+            (c) => c.to <= trimTo
+          );
+          output.push(
+            <p
+              key={`${keyPrefix}-${idx}-${node.from}`}
+              className="dme-paragraph"
+              data-source-line={getSourceLine(ctx, node.from)}
+            >
+              {renderInlineRange(
+                node.from,
+                trimTo,
+                prefixNodes,
+                ctx,
+                `${keyPrefix}-${idx}-${node.from}`
+              )}
+            </p>
+          );
+        }
       }
       continue;
     }
+
+    if (blockMathMatches.length > 0) {
+      const mathIdx = blockMathMatches.findIndex(
+        (m) => node.from >= m.from && node.to <= m.to
+      );
+      if (mathIdx !== -1) {
+        if (!emittedMathIndices.has(mathIdx)) {
+          emittedMathIndices.add(mathIdx);
+          const match = blockMathMatches[mathIdx]!;
+          const sourceLine = isTopLevel
+            ? getSourceLine(ctx, match.from)
+            : undefined;
+          output.push(
+            <ReadingMathBlock
+              key={`${keyPrefix}-math-${mathIdx}-${match.from}`}
+              tex={match.tex}
+              labels={ctx.labels}
+              sourceLine={sourceLine}
+            />
+          );
+        }
+        continue;
+      }
+    }
+
     output.push(
       renderBlockNode(node, ctx, `${keyPrefix}-${idx}-${node.from}`, isTopLevel)
     );
   }
 
   return output;
+}
+
+function renderFootnoteDefinitionInline(
+  content: string,
+  ctx: RenderContext,
+  keyPrefix: string
+): ReactNode {
+  if (!content) return null;
+  const subTree = markdownLanguage.parser.parse(content);
+  const subCtx: RenderContext = {
+    ...ctx,
+    source: content,
+    lineStarts: buildLineStarts(content),
+    lineOffset: 0,
+    footnoteDefRanges: [],
+  };
+  const blocks = getDirectChildren(subTree.topNode);
+  if (blocks.length === 1 && blocks[0]?.name === 'Paragraph') {
+    const p = blocks[0];
+    return renderInlineRange(
+      p.from,
+      p.to,
+      getDirectChildren(p),
+      subCtx,
+      keyPrefix
+    );
+  }
+  return renderBlockList(blocks, subCtx, keyPrefix, false);
 }
 
 /**
@@ -1747,8 +1968,21 @@ export const MarkdownReadingView = forwardRef<
     resolveImageSrc,
     onToggleTask,
   },
-  ref
+  forwardedRef
 ) {
+  const localArticleRef = useRef<HTMLElement | null>(null);
+  const setArticleRef = useCallback(
+    (node: HTMLElement | null) => {
+      localArticleRef.current = node;
+      if (typeof forwardedRef === 'function') {
+        forwardedRef(node);
+      } else if (forwardedRef) {
+        (forwardedRef as MutableRefObject<HTMLElement | null>).current = node;
+      }
+    },
+    [forwardedRef]
+  );
+
   const resolvedLabels = useMemo(() => resolveEditorLabels(labels), [labels]);
   const resolvedFeatures = useMemo(
     () => resolveEditorFeatures(features),
@@ -1772,20 +2006,60 @@ export const MarkdownReadingView = forwardRef<
     for (let i = 0; i < bodyOffset; i += 1) {
       if (normalized[i] === '\n') lineOffset += 1;
     }
-    const body = normalized.slice(bodyOffset);
+    const rawBody = normalized.slice(bodyOffset);
+    const body = stripObsidianCommentsPreservingLines(rawBody, 0);
     const lineStarts = buildLineStarts(body);
     const tree = markdownLanguage.parser.parse(body);
-    return { frontmatter, body, lineStarts, lineOffset, tree };
+    const footnoteDefs = parseFootnoteDefinitions(body, 0);
+    const footnotes = collectOrderedFootnotes(body, footnoteDefs);
+    const fullMarkdown = normalized.slice(0, bodyOffset) + body;
+    return {
+      frontmatter,
+      body,
+      fullMarkdown,
+      lineStarts,
+      lineOffset,
+      tree,
+      footnoteDefs,
+      footnotes,
+    };
   }, [value]);
+
+  const scrollToFootnote = useCallback((id: string) => {
+    const root = localArticleRef.current;
+    if (!root) return;
+    const safeId = sanitizeDomIdSegment(id);
+    const target = root.querySelector<HTMLElement>(`#dme-fn-${safeId}`);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
+
+  const scrollToFootnoteRef = useCallback((id: string) => {
+    const root = localArticleRef.current;
+    if (!root) return;
+    const safeId = sanitizeDomIdSegment(id);
+    const target = root.querySelector<HTMLElement>(`#dme-fnref-${safeId}`);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
 
   const ctx: RenderContext = {
     source: parsed.body,
+    fullMarkdown: parsed.fullMarkdown,
     lineStarts: parsed.lineStarts,
     lineOffset: parsed.lineOffset,
     labels: resolvedLabels,
     features: resolvedFeatures,
     allowSvgImages,
     existingTitles,
+    footnoteDefById: parsed.footnotes.defById,
+    footnoteIndexById: parsed.footnotes.indexById,
+    footnoteDefRanges: resolvedFeatures.footnotes
+      ? parsed.footnoteDefs.map((d) => ({ from: d.from, to: d.to }))
+      : [],
+    onScrollToFootnote: scrollToFootnote,
     onOpenLink,
     onOpenWikilink,
     resolveImageSrc,
@@ -1805,7 +2079,7 @@ export const MarkdownReadingView = forwardRef<
     : 'dme-root dme-reading';
 
   return (
-    <article ref={ref} className={rootClassName}>
+    <article ref={setArticleRef} className={rootClassName}>
       {parsed.frontmatter ? (
         <ReadingFrontmatterCard
           properties={parsed.frontmatter.properties}
@@ -1813,7 +2087,48 @@ export const MarkdownReadingView = forwardRef<
           onOpenWikilink={onOpenWikilink}
         />
       ) : null}
-      <div className="dme-reading-body">{blocks}</div>
+      <div className="dme-reading-body">
+        {blocks}
+        {resolvedFeatures.footnotes && parsed.footnotes.orderedDefs.length > 0 ? (
+          <section
+            className="dme-footnotes"
+            aria-label={resolvedLabels.footnotesTitle}
+          >
+            <hr className="dme-footnotes-sep" />
+            <ol className="dme-footnotes-list">
+              {parsed.footnotes.orderedDefs.map((def, idx) => {
+                const safeId = sanitizeDomIdSegment(def.id);
+                const defSourceLine = parsed.lineOffset + def.lineNumber;
+                return (
+                  <li
+                    key={`fn-${def.id}-${idx}`}
+                    id={`dme-fn-${safeId}`}
+                    className="dme-footnote-item"
+                    data-footnote-id={def.id}
+                    data-source-line={defSourceLine}
+                  >
+                    <span className="dme-footnote-content">
+                      {renderFootnoteDefinitionInline(
+                        def.content,
+                        ctx,
+                        `fn-body-${idx}`
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="dme-footnote-backref"
+                      aria-label={resolvedLabels.footnoteBackAria}
+                      onClick={() => scrollToFootnoteRef(def.id)}
+                    >
+                      ↩
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        ) : null}
+      </div>
     </article>
   );
 });

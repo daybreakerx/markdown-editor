@@ -41,6 +41,19 @@ export {
 } from './codeHighlight';
 
 export {
+  parseObsidianCommentsInDoc,
+  stripObsidianCommentsPreservingLines,
+  type ObsidianCommentRange,
+} from './comments';
+
+export {
+  parseFootnoteDefinitions,
+  parseFootnoteRefsInLine,
+  type FootnoteDefinition,
+  type FootnoteRefMatch,
+} from './footnotes';
+
+export {
   createFormatCommandsExtension,
   insertMarkdownLink,
   toggleInlineWrap,
@@ -111,7 +124,9 @@ export {
 export {
   parseGfmTableText,
   parseTableDelimiterAlignments,
+  renderBlockMarkdownToDom,
   renderInlineMarkdownToDom,
+  type DomBlockRenderOptions,
   type DomInlineRenderOptions,
   type ParsedGfmTable,
   type ParsedTableCell,
@@ -130,6 +145,7 @@ export {
 
 export {
   buildWikilinkDecorations,
+  findDocumentAnchorLine,
   findWikilinkQueryAtCursor,
   getWikilinkCompletionItems,
   isPositionInCode,

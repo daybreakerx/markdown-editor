@@ -2,6 +2,8 @@ import { syntaxTree } from '@codemirror/language';
 import type { EditorState, Range } from '@codemirror/state';
 import type { SyntaxNode, Tree } from '@lezer/common';
 import { Decoration } from '@codemirror/view';
+import { parseFrontmatterBlock } from './frontmatter';
+import { parseMarkdownHeadingsFromString } from './headingFold';
 import { DEFAULT_EDITOR_LABELS, formatWikilinkCreateLabel } from './labels';
 
 export interface WikilinkMatch {
@@ -31,16 +33,138 @@ export interface WikilinkDecorationOptions {
   visibleRanges: readonly { from: number; to: number }[];
   frontmatter?: { from: number; to: number } | null;
   hasNote?: (target: string) => boolean;
+  excludedRanges?: readonly { from: number; to: number }[];
 }
 
 const CODE_NODE_NAMES = new Set(['InlineCode', 'FencedCode', 'CodeBlock']);
+const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripInlineHeadingMarkers(text: string): string {
+  return text
+    .replace(/\*\*|__|~~|==|`/g, '')
+    .replace(/[*_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Finds the 1-based line number of a same-document heading (`#Heading`) or
+ * Obsidian block ID (`#^block-id`) anchor within `markdown`.
+ * Pass `anchor` WITHOUT the leading `#` (e.g. `"2. 字体与行内样式"` or `"^block-id-demo"`).
+ */
+export function findDocumentAnchorLine(
+  markdown: string,
+  anchor: string
+): number | null {
+  const rawNeedle = anchor.trim();
+  const needle = rawNeedle.startsWith('#') ? rawNeedle.slice(1).trim() : rawNeedle;
+  if (!needle) return null;
+
+  const normalized = markdown.replace(/\r\n?/g, '\n');
+
+  if (needle.startsWith('^')) {
+    const blockId = needle.slice(1).trim();
+    if (!blockId) return null;
+
+    const frontmatter = parseFrontmatterBlock(normalized);
+    const frontmatterEnd = frontmatter ? frontmatter.to : 0;
+
+    const exactRe = new RegExp(`(?:^|\\s)\\^${escapeRegExp(blockId)}\\s*$`);
+    const caseInsensitiveRe = new RegExp(
+      `(?:^|\\s)\\^${escapeRegExp(blockId)}\\s*$`,
+      'i'
+    );
+
+    const lines = normalized.split('\n');
+    let offset = 0;
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+    let ciFallbackLine: number | null = null;
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const lineText = lines[idx]!;
+      const lineStart = offset;
+      offset += lineText.length + 1;
+
+      if (lineStart < frontmatterEnd) continue;
+
+      if (inFence) {
+        const closeRe = new RegExp(
+          `^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`
+        );
+        if (closeRe.test(lineText)) {
+          inFence = false;
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        continue;
+      }
+
+      const fenceMatch = FENCE_OPEN_RE.exec(lineText);
+      if (fenceMatch?.[1]) {
+        inFence = true;
+        fenceChar = fenceMatch[1][0] ?? '`';
+        fenceLen = fenceMatch[1].length;
+        continue;
+      }
+
+      if (exactRe.test(lineText)) {
+        return idx + 1;
+      }
+      if (ciFallbackLine === null && caseInsensitiveRe.test(lineText)) {
+        ciFallbackLine = idx + 1;
+      }
+    }
+
+    return ciFallbackLine;
+  }
+
+  const headings = parseMarkdownHeadingsFromString(normalized);
+  const lowerNeedle = needle.toLowerCase();
+
+  for (const h of headings) {
+    if (h.text.trim().toLowerCase() === lowerNeedle) {
+      return h.lineNumber;
+    }
+  }
+
+  const normalizedNeedle = stripInlineHeadingMarkers(needle).toLowerCase();
+  if (normalizedNeedle) {
+    for (const h of headings) {
+      if (
+        stripInlineHeadingMarkers(h.text).toLowerCase() === normalizedNeedle
+      ) {
+        return h.lineNumber;
+      }
+    }
+  }
+
+  const slugNeedle = normalizedNeedle.replace(/\s+/g, '-');
+  if (slugNeedle) {
+    for (const h of headings) {
+      const hSlug = stripInlineHeadingMarkers(h.text).toLowerCase().replace(/\s+/g, '-');
+      if (hSlug === slugNeedle) {
+        return h.lineNumber;
+      }
+    }
+  }
+
+  return null;
+}
 
 /**
  * Parses Obsidian wikilinks inside a single line of Markdown.
  *
- * Supports `[[target]]`, `[[target|alias]]`, `[[target#heading]]` and
- * `[[target#heading|alias]]`. Embedded files (`![[...]]`), empty links
- * (`[[]]` / `[[   ]]`) and cross-line syntax are intentionally ignored.
+ * Supports `[[target]]`, `[[target|alias]]`, `[[target#heading]]`,
+ * `[[target#heading|alias]]`, and same-document anchor links `[[#heading]]`,
+ * `[[#heading|alias]]`, `[[#^block-id]]`, `[[#^block-id|alias]]`.
+ * Embedded files (`![[...]]`), empty links (`[[]]` / `[[   ]]`) and cross-line
+ * syntax are intentionally ignored.
  */
 export function parseWikilinksInLine(
   text: string,
@@ -73,9 +197,11 @@ export function parseWikilinksInLine(
           const heading =
             hashIndex >= 0 ? targetPart.slice(hashIndex + 1).trim() : '';
 
-          if (target.length > 0) {
+          if (target.length > 0 || heading.length > 0) {
             const displayText =
-              alias || (heading ? `${target} › ${heading}` : target);
+              target.length === 0 && heading.length > 0
+                ? alias || targetPart
+                : alias || (heading ? `${target} › ${heading}` : target);
             matches.push({
               from: lineFrom + start,
               to: lineFrom + start + raw.length,
@@ -219,11 +345,18 @@ function rangeIntersectsSelection(
 export function buildWikilinkDecorations(
   options: WikilinkDecorationOptions
 ): Range<Decoration>[] {
-  const { state, visibleRanges, frontmatter } = options;
+  const { state, visibleRanges, frontmatter, excludedRanges } = options;
   const hasNote = options.hasNote ?? (() => true);
   const decos: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
   const visitedLines = new Set<number>();
+  let cachedDocText: string | null = null;
+  const getDocText = (): string => {
+    if (cachedDocText === null) {
+      cachedDocText = state.doc.toString();
+    }
+    return cachedDocText;
+  };
 
   for (const { from, to } of visibleRanges) {
     const startLine = state.doc.lineAt(from).number;
@@ -252,6 +385,14 @@ export function buildWikilinkDecorations(
           continue;
         }
         if (
+          excludedRanges &&
+          excludedRanges.some(
+            (range) => match.from < range.to && match.to > range.from
+          )
+        ) {
+          continue;
+        }
+        if (
           isNodeInsideCode(tree, match.from) ||
           isNodeInsideCode(tree, match.to - 1)
         ) {
@@ -259,13 +400,19 @@ export function buildWikilinkDecorations(
         }
         if (rangeIntersectsSelection(state, match.from, match.to)) continue;
 
-        const exists = hasNote(match.target);
+        const isSameDocAnchor = match.target === '' && match.heading.length > 0;
+        const dataTarget = isSameDocAnchor
+          ? `#${match.heading}`
+          : match.target;
+        const exists = isSameDocAnchor
+          ? findDocumentAnchorLine(getDocText(), match.heading) !== null
+          : hasNote(match.target);
         const className = exists
           ? 'cm-lp-wikilink'
           : 'cm-lp-wikilink cm-lp-wikilink-missing';
         const mark = Decoration.mark({
           class: className,
-          attributes: { 'data-wikilink': match.target },
+          attributes: { 'data-wikilink': dataTarget },
         });
 
         if (match.alias) {
