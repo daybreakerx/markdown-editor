@@ -241,7 +241,7 @@ describe('parseWikilinksInLine', () => {
   });
 
   it('ignores embedded images, empty links and whitespace-only links', () => {
-    const line = '![[image.png]] [[]] [[   ]] [[#only-heading]] [[Real]]';
+    const line = '![[image.png]] [[]] [[   ]] [[#]] [[#   ]] [[Real]]';
     const links = parseWikilinksInLine(line, 0);
     expect(links).toHaveLength(1);
     expect(links[0]).toMatchObject({ target: 'Real', raw: '[[Real]]' });

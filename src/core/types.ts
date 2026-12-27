@@ -11,6 +11,7 @@ export interface EditorFeatures {
   math?: boolean;
   callouts?: boolean;
   codeHighlight?: boolean;
+  footnotes?: boolean;
 }
 
 export interface EditorLabels {
@@ -36,6 +37,8 @@ export interface EditorLabels {
   tableEditHint?: string;
   mathError?: string;
   calloutToggleAria?: string;
+  footnotesTitle?: string;
+  footnoteBackAria?: string;
 }
 
 export interface InsertMarkdownPayload {

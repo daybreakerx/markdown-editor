@@ -298,22 +298,26 @@ function sanitizeKatexTree(root: HTMLElement): void {
 }
 
 let katexLoaderPromise: Promise<typeof import('katex')> | null = null;
-let katexCssRequested = false;
+let katexCssPromise: Promise<unknown> | null = null;
 
 async function loadKatex(): Promise<typeof import('katex')> {
-  if (!katexCssRequested && typeof document !== 'undefined') {
-    katexCssRequested = true;
+  if (typeof document !== 'undefined' && !katexCssPromise) {
     // @ts-expect-error CSS side-effect import resolved by host bundler (e.g. Vite)
-    void import('katex/dist/katex.min.css').catch(() => {});
+    katexCssPromise = import('katex/dist/katex.min.css').catch(() => {});
   }
   if (!katexLoaderPromise) {
     katexLoaderPromise = import('katex');
   }
-  return katexLoaderPromise;
+  const [mod] = await Promise.all([
+    katexLoaderPromise,
+    katexCssPromise ?? Promise.resolve(),
+  ]);
+  return mod;
 }
 
 /**
- * Lazily loads KaTeX and renders LaTeX into a safe detached DOM element.
+ * Lazily loads KaTeX (awaiting both KaTeX runtime and CSS) and renders LaTeX
+ * into a safe detached DOM element.
  * Enforces `trust: false`, `throwOnError: false`, `strict: false`, `maxExpand: 200`, `maxSize: 100`.
  */
 export async function renderKatexToElement(

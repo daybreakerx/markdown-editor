@@ -1384,9 +1384,12 @@
 }
 
 .dme-editor .cm-lp-codeblock-first {
+  position: relative;
+  min-height: 1.9em;
   border-top-left-radius: 8px;
   border-top-right-radius: 8px;
   padding-top: 0.35em;
+  padding-right: 9.5em;
 }
 
 .dme-editor .cm-lp-codeblock-last {
@@ -1396,19 +1399,29 @@
 }
 
 .dme-editor .cm-lp-codeblock-toolbar {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: 10px;
   font-family: var(--dme-font-sans);
   font-size: 0.8em;
-  vertical-align: middle;
+  line-height: 1;
+  user-select: none;
 }
 
 .dme-editor .cm-lp-codeblock-lang {
   font-family: var(--dme-font-mono);
   font-size: 0.9em;
   color: var(--dme-muted);
+  text-transform: lowercase;
+}
+
+.dme-editor .cm-lp-codeblock-fence-dim {
+  opacity: 0.35;
 }
 
 /* Semantic Syntax Highlighting Tokens (light & dark theme adaptive) */
@@ -1501,4 +1514,258 @@
   color: #dc2626;
   font-family: var(--dme-font-mono);
   font-size: 0.88em;
+}
+
+/* ==========================================================================
+   v0.2.1 CM6 Block Widget Shells, Callout Blocks, Footnotes & Comments
+   ========================================================================== */
+
+/* CM6 Block Widget Shells (zero vertical margin — spacing via padding only) */
+.dme-editor .cm-lp-block-shell {
+  margin: 0;
+}
+
+.dme-editor .cm-lp-block-shell-table {
+  padding: 0.65em 0;
+}
+
+.dme-editor .cm-lp-block-shell-mermaid,
+.dme-editor .cm-lp-block-shell-callout,
+.dme-editor .cm-lp-block-shell-math {
+  padding: 0.75em 0;
+}
+
+.dme-editor .cm-lp-block-shell > .cm-lp-table-wrap,
+.dme-editor .cm-lp-block-shell > .dme-mermaid-block,
+.dme-editor .cm-lp-block-shell > .dme-callout,
+.dme-editor .cm-lp-block-shell > .dme-math-block {
+  margin: 0;
+}
+
+/* Block-level Markdown inside Callout Content (Live Preview & Reading Mode) */
+.dme-root .dme-callout-content .dme-list {
+  margin: 0.4em 0;
+  padding-left: 1.4em;
+}
+
+.dme-root .dme-callout-content ul.dme-list:not(.dme-task-list) {
+  list-style-type: disc;
+}
+
+.dme-root .dme-callout-content ol.dme-list {
+  list-style-type: decimal;
+}
+
+.dme-root .dme-callout-content ol.dme-list > li::marker {
+  color: var(--dme-text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dme-root .dme-callout-content .dme-task-list {
+  list-style: none;
+  padding-left: 0.2em;
+}
+
+.dme-root .dme-callout-content .dme-list-item,
+.dme-root .dme-callout-content .dme-task-item {
+  margin: 0.2em 0;
+}
+
+.dme-root .dme-callout-content .dme-task-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.dme-root .dme-callout-content .dme-task-row .cm-lp-checkbox {
+  margin-top: 4px;
+}
+
+.dme-root .dme-callout-content .cm-lp-table-wrap {
+  margin: 0.55em 0;
+  overflow-x: auto;
+  border-radius: 8px;
+}
+
+.dme-root .dme-callout-content .dme-code-block {
+  margin: 0.55em 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background-color: var(--dme-code-bg);
+  border: 1px solid color-mix(in srgb, var(--dme-border) 65%, transparent);
+  font-family: var(--dme-font-mono);
+  font-size: 0.88em;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+.dme-root .dme-callout-content .dme-code-block code {
+  font-family: inherit;
+  background: transparent;
+  padding: 0;
+}
+
+.dme-root .dme-callout-content .dme-quote {
+  margin: 0.5em 0;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--dme-quote-border);
+  opacity: 0.88;
+}
+
+.dme-root .dme-callout-content .dme-quote > :first-child {
+  margin-top: 0;
+}
+
+.dme-root .dme-callout-content .dme-quote > :last-child {
+  margin-bottom: 0;
+}
+
+.dme-root .dme-callout-content .dme-callout {
+  margin: 0.55em 0;
+}
+
+.dme-root .dme-callout-content .dme-heading {
+  margin: 0.65em 0 0.3em;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.dme-root .dme-callout-content .dme-h1 { font-size: 1.25em; }
+.dme-root .dme-callout-content .dme-h2 { font-size: 1.15em; }
+.dme-root .dme-callout-content .dme-h3 { font-size: 1.06em; }
+.dme-root .dme-callout-content .dme-h4,
+.dme-root .dme-callout-content .dme-h5,
+.dme-root .dme-callout-content .dme-h6 { font-size: 1em; }
+
+.dme-root .dme-callout-content .dme-hr {
+  border: 0;
+  height: 1px;
+  margin: 0.7em 0;
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.dme-root .dme-callout-content .dme-html-text {
+  margin: 0.45em 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: var(--dme-code-bg);
+  font-family: var(--dme-font-mono);
+  font-size: 0.86em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Footnotes (Reading Mode) */
+.dme-reading .dme-footnote-ref {
+  font-size: 0.78em;
+  line-height: 0;
+  vertical-align: super;
+  margin: 0 1px;
+}
+
+.dme-reading .dme-footnote-ref-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dme-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.dme-reading .dme-footnote-ref-btn:hover {
+  background-color: color-mix(in srgb, var(--dme-accent) 14%, transparent);
+}
+
+.dme-reading .dme-footnotes {
+  margin-top: 1.6em;
+  font-size: 0.9em;
+  color: var(--dme-muted);
+}
+
+.dme-reading .dme-footnotes-sep {
+  border: 0;
+  height: 1px;
+  margin: 0 0 0.85em;
+  background-color: var(--dme-border);
+}
+
+.dme-reading .dme-footnotes-list {
+  margin: 0;
+  padding-left: 1.5em;
+  list-style-type: decimal;
+}
+
+.dme-reading .dme-footnote-item {
+  margin: 0.35em 0;
+  line-height: 1.55;
+  color: var(--dme-text);
+}
+
+.dme-reading .dme-footnote-backref {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dme-accent);
+  font: inherit;
+  font-size: 0.92em;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.dme-reading .dme-footnote-backref:hover {
+  background-color: color-mix(in srgb, var(--dme-accent) 14%, transparent);
+}
+
+/* Footnotes (Live Preview) */
+.dme-editor .cm-lp-footnote-ref {
+  display: inline;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: 4px;
+  font-size: 0.78em;
+  font-weight: 600;
+  line-height: 0;
+  vertical-align: super;
+  color: var(--dme-accent);
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.dme-editor .cm-lp-footnote-ref:hover {
+  background-color: color-mix(in srgb, var(--dme-accent) 14%, transparent);
+}
+
+.dme-editor .cm-lp-footnote-ref.is-undefined {
+  opacity: 0.65;
+  color: var(--dme-muted);
+}
+
+.dme-editor .cm-lp-footnote-def-line {
+  font-size: 0.92em;
+  color: var(--dme-muted);
+  border-left: 2px solid color-mix(in srgb, var(--dme-accent) 35%, transparent);
+  padding-left: 8px;
+}
+
+.dme-editor .cm-lp-footnote-def-mark {
+  font-family: var(--dme-font-mono);
+  font-size: 0.92em;
+  font-weight: 600;
+  color: var(--dme-accent);
+}
+
+/* Obsidian Comments (%%...%%) */
+.dme-editor .cm-lp-comment {
+  color: var(--dme-muted);
+  opacity: 0.52;
 }

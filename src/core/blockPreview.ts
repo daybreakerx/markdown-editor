@@ -12,12 +12,14 @@ import {
   parseCalloutFromBlockquoteText,
   type ParsedCalloutHeader,
 } from './callout';
+import { parseObsidianCommentsInDoc } from './comments';
 import { parseFrontmatterBlock } from './frontmatter';
 import { resolveEditorFeatures, resolveEditorLabels } from './labels';
 import { parseBlockMathInDoc, renderKatexToElement } from './math';
 import { renderMermaidSvg, sanitizeSvgToElement } from './mermaid';
 import {
   parseGfmTableText,
+  renderBlockMarkdownToDom,
   renderInlineMarkdownToDom,
   type ParsedGfmTable,
 } from './tableParser';
@@ -53,6 +55,14 @@ function focusEditorAt(view: EditorView, pos: number): void {
   view.focus();
 }
 
+function createBlockShell(
+  kind: 'table' | 'mermaid' | 'math' | 'callout'
+): HTMLDivElement {
+  const shell = document.createElement('div');
+  shell.className = `cm-lp-block-shell cm-lp-block-shell-${kind}`;
+  return shell;
+}
+
 // ---------------------------------------------------------------------------
 // 1. GFM Table Block Widget
 // ---------------------------------------------------------------------------
@@ -70,6 +80,10 @@ class TableBlockWidget extends WidgetType {
     super();
   }
 
+  override get estimatedHeight(): number {
+    return 40 + this.table.rows.length * 34;
+  }
+
   eq(other: TableBlockWidget): boolean {
     return (
       other.rawText === this.rawText &&
@@ -83,10 +97,11 @@ class TableBlockWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const shell = createBlockShell('table');
     const wrap = document.createElement('div');
     wrap.className = `cm-lp-table-wrap${this.readOnly ? ' is-readonly' : ''}`;
     wrap.dataset.blockPreview = 'table';
-    const isDisposed = () => wrap.dataset.lpDisposed === '1';
+    const isDisposed = () => shell.dataset.lpDisposed === '1';
     const onAsyncLayout = () => view.requestMeasure();
 
     if (!this.readOnly && this.editHint) {
@@ -179,7 +194,8 @@ class TableBlockWidget extends WidgetType {
       });
     }
 
-    return wrap;
+    shell.appendChild(wrap);
+    return shell;
   }
 
   destroy(dom: HTMLElement): void {
@@ -207,6 +223,10 @@ class MermaidBlockWidget extends WidgetType {
     super();
   }
 
+  override get estimatedHeight(): number {
+    return 180;
+  }
+
   eq(other: MermaidBlockWidget): boolean {
     return (
       other.source === this.source &&
@@ -219,6 +239,7 @@ class MermaidBlockWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const shell = createBlockShell('mermaid');
     const wrap = document.createElement('div');
     wrap.className = `cm-lp-mermaid-wrap dme-mermaid-block${this.readOnly ? ' is-readonly' : ''}`;
     wrap.dataset.blockPreview = 'mermaid';
@@ -238,7 +259,7 @@ class MermaidBlockWidget extends WidgetType {
     body.appendChild(loading);
     wrap.appendChild(body);
 
-    const isDisposed = () => wrap.dataset.lpDisposed === '1';
+    const isDisposed = () => shell.dataset.lpDisposed === '1';
 
     const showError = (errMsg?: string) => {
       if (isDisposed()) return;
@@ -285,7 +306,8 @@ class MermaidBlockWidget extends WidgetType {
       });
     }
 
-    return wrap;
+    shell.appendChild(wrap);
+    return shell;
   }
 
   destroy(dom: HTMLElement): void {
@@ -311,6 +333,10 @@ class MathBlockWidget extends WidgetType {
     super();
   }
 
+  override get estimatedHeight(): number {
+    return 68;
+  }
+
   eq(other: MathBlockWidget): boolean {
     return (
       other.tex === this.tex &&
@@ -321,6 +347,7 @@ class MathBlockWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const shell = createBlockShell('math');
     const wrap = document.createElement('div');
     wrap.className = `cm-lp-math-block dme-math-block${this.readOnly ? ' is-readonly' : ''}`;
     wrap.dataset.blockPreview = 'math';
@@ -330,7 +357,7 @@ class MathBlockWidget extends WidgetType {
     fallback.textContent = this.tex;
     wrap.appendChild(fallback);
 
-    const isDisposed = () => wrap.dataset.lpDisposed === '1';
+    const isDisposed = () => shell.dataset.lpDisposed === '1';
 
     void renderKatexToElement(this.tex, true, document)
       .then((el) => {
@@ -357,7 +384,8 @@ class MathBlockWidget extends WidgetType {
       });
     }
 
-    return wrap;
+    shell.appendChild(wrap);
+    return shell;
   }
 
   destroy(dom: HTMLElement): void {
@@ -379,12 +407,20 @@ class CalloutBlockWidget extends WidgetType {
     private readonly bodyMarkdown: string,
     private readonly editPos: number,
     private readonly readOnly: boolean,
-    private readonly toggleAria: string,
-    private readonly enableMath: boolean,
+    private readonly labels: Required<EditorLabels>,
+    private readonly features: Required<EditorFeatures>,
     private readonly onOpenLink?: (url: string) => void,
     private readonly onOpenWikilink?: (target: string) => void
   ) {
     super();
+  }
+
+  override get estimatedHeight(): number {
+    if (this.header.fold === '-') return 44;
+    const lineCount = this.bodyMarkdown
+      ? this.bodyMarkdown.split('\n').length
+      : 0;
+    return 68 + lineCount * 22;
   }
 
   eq(other: CalloutBlockWidget): boolean {
@@ -395,14 +431,21 @@ class CalloutBlockWidget extends WidgetType {
       other.bodyMarkdown === this.bodyMarkdown &&
       other.editPos === this.editPos &&
       other.readOnly === this.readOnly &&
-      other.toggleAria === this.toggleAria &&
-      other.enableMath === this.enableMath &&
+      other.labels.calloutToggleAria === this.labels.calloutToggleAria &&
+      other.labels.mermaidLoading === this.labels.mermaidLoading &&
+      other.labels.mermaidError === this.labels.mermaidError &&
+      other.labels.mathError === this.labels.mathError &&
+      other.features.math === this.features.math &&
+      other.features.mermaid === this.features.mermaid &&
+      other.features.codeHighlight === this.features.codeHighlight &&
+      other.features.callouts === this.features.callouts &&
       other.onOpenLink === this.onOpenLink &&
       other.onOpenWikilink === this.onOpenWikilink
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const shell = createBlockShell('callout');
     const collapsible = this.header.fold !== null;
     let collapsed = this.header.fold === '-';
 
@@ -412,7 +455,7 @@ class CalloutBlockWidget extends WidgetType {
     }${this.readOnly ? ' is-readonly' : ''}`;
     card.dataset.callout = this.header.normalizedType;
     card.dataset.blockPreview = 'callout';
-    const isDisposed = () => card.dataset.lpDisposed === '1';
+    const isDisposed = () => shell.dataset.lpDisposed === '1';
     const onAsyncLayout = () => view.requestMeasure();
 
     const headerEl: HTMLElement = document.createElement(collapsible ? 'button' : 'div');
@@ -420,7 +463,10 @@ class CalloutBlockWidget extends WidgetType {
     if (collapsible) {
       (headerEl as HTMLButtonElement).type = 'button';
       headerEl.setAttribute('aria-expanded', String(!collapsed));
-      headerEl.setAttribute('aria-label', `${this.toggleAria}: ${this.header.title}`);
+      headerEl.setAttribute(
+        'aria-label',
+        `${this.labels.calloutToggleAria}: ${this.header.title}`
+      );
     }
 
     const iconSpan = document.createElement('span');
@@ -430,7 +476,7 @@ class CalloutBlockWidget extends WidgetType {
     const titleSpan = document.createElement('span');
     titleSpan.className = 'dme-callout-title';
     renderInlineMarkdownToDom(titleSpan, this.header.title, {
-      enableMath: this.enableMath,
+      enableMath: this.features.math,
       onOpenLink: this.onOpenLink,
       onOpenWikilink: this.onOpenWikilink,
       isDisposed,
@@ -465,23 +511,22 @@ class CalloutBlockWidget extends WidgetType {
     const contentEl = document.createElement('div');
     contentEl.className = 'dme-callout-content';
     if (this.bodyMarkdown) {
-      const paragraphs = this.bodyMarkdown.split(/\n{2,}/);
-      for (const para of paragraphs) {
-        const p = document.createElement('p');
-        p.className = 'dme-callout-paragraph';
-        const lines = para.split('\n');
-        lines.forEach((line, idx) => {
-          if (idx > 0) p.appendChild(document.createElement('br'));
-          renderInlineMarkdownToDom(p, line, {
-            enableMath: this.enableMath,
-            onOpenLink: this.onOpenLink,
-            onOpenWikilink: this.onOpenWikilink,
-            isDisposed,
-            onAsyncLayout,
-          });
-        });
-        contentEl.appendChild(p);
-      }
+      renderBlockMarkdownToDom(contentEl, this.bodyMarkdown, {
+        enableMath: this.features.math,
+        enableMermaid: this.features.mermaid,
+        enableCodeHighlight: this.features.codeHighlight,
+        enableCallouts: this.features.callouts,
+        mermaidLoadingLabel: this.labels.mermaidLoading,
+        mermaidErrorLabel: this.labels.mermaidError,
+        mathErrorLabel: this.labels.mathError,
+        calloutToggleAria: this.labels.calloutToggleAria,
+        taskTodoAria: this.labels.taskTodoAria,
+        taskDoneAria: this.labels.taskDoneAria,
+        onOpenLink: this.onOpenLink,
+        onOpenWikilink: this.onOpenWikilink,
+        isDisposed,
+        onAsyncLayout,
+      });
     }
     if (collapsed) {
       contentEl.hidden = true;
@@ -523,14 +568,21 @@ class CalloutBlockWidget extends WidgetType {
       contentEl.addEventListener('mousedown', (event) => {
         if (event.button !== 0) return;
         const target = event.target as HTMLElement | null;
-        if (target?.closest('[data-wikilink], a.cm-lp-link')) return;
+        if (
+          target?.closest(
+            '[data-wikilink], a.cm-lp-link, .dme-callout-header.is-collapsible'
+          )
+        ) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         focusEditorAt(view, this.editPos);
       });
     }
 
-    return card;
+    shell.appendChild(card);
+    return shell;
   }
 
   destroy(dom: HTMLElement): void {
@@ -552,6 +604,14 @@ function overlapsAny(
   ranges: readonly { from: number; to: number }[]
 ): boolean {
   return ranges.some((r) => from < r.to && to > r.from);
+}
+
+function isContainedInAny(
+  from: number,
+  to: number,
+  ranges: readonly { from: number; to: number }[]
+): boolean {
+  return ranges.some((r) => r.from <= from && to <= r.to);
 }
 
 function buildBlockPreviewDecorations(
@@ -577,6 +637,7 @@ function buildBlockPreviewDecorations(
   const frontmatterEnd = frontmatter
     ? state.doc.lineAt(Math.min(frontmatter.to, state.doc.length)).to
     : 0;
+  const commentRanges = parseObsidianCommentsInDoc(docText, frontmatterEnd);
 
   const tree = syntaxTree(state);
   const decos: Range<Decoration>[] = [];
@@ -588,8 +649,10 @@ function buildBlockPreviewDecorations(
 
   tree.iterate({
     enter(node) {
+      if (node.name === 'Document') return;
       if (node.from < frontmatterEnd) return;
       if (overlapsAny(node.from, node.to, claimedRanges)) return false;
+      if (isContainedInAny(node.from, node.to, commentRanges)) return false;
 
       // 1. GFM Table
       if (features.tables && node.name === 'Table') {
@@ -681,8 +744,8 @@ function buildBlockPreviewDecorations(
               parsed.bodyMarkdown,
               from,
               state.readOnly,
-              labels.calloutToggleAria,
-              features.math,
+              labels,
+              features,
               options.onOpenLink,
               options.onOpenWikilink
             ),
@@ -702,6 +765,7 @@ function buildBlockPreviewDecorations(
       const to = Math.min(block.to, state.doc.length);
       if (from >= to) continue;
       if (overlapsAny(from, to, claimedRanges)) continue;
+      if (overlapsAny(from, to, commentRanges)) continue;
       if (!state.readOnly && selectionTouchesRange(state, from, to)) continue;
 
       decos.push(

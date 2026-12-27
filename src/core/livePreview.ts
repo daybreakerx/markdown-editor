@@ -11,6 +11,15 @@ import {
 } from '@codemirror/view';
 import { createBlockPreviewExtension } from './blockPreview';
 import {
+  parseObsidianCommentsInDoc,
+  type ObsidianCommentRange,
+} from './comments';
+import {
+  parseFootnoteDefinitions,
+  parseFootnoteRefsInLine,
+  type FootnoteDefinition,
+} from './footnotes';
+import {
   createFrontmatterExtension,
   parseFrontmatterBlock,
 } from './frontmatter';
@@ -58,6 +67,14 @@ export interface LivePreviewOptions {
 export const refreshLivePreviewEffect = StateEffect.define<null>();
 
 const EMPTY_TITLE_SET: ReadonlySet<string> = new Set<string>();
+
+function overlapsRanges(
+  from: number,
+  to: number,
+  ranges: readonly { from: number; to: number }[]
+): boolean {
+  return ranges.some((range) => from < range.to && to > range.from);
+}
 
 /**
  * Checks whether any selection cursor/range intersects [from, to].
@@ -303,11 +320,7 @@ function buildHighlightDecorations(
         ) {
           continue;
         }
-        if (
-          excludedRanges.some(
-            (range) => match.from < range.to && match.to > range.from
-          )
-        ) {
+        if (overlapsRanges(match.from, match.to, excludedRanges)) {
           continue;
         }
 
@@ -460,6 +473,7 @@ class ImageWidget extends WidgetType {
 
   destroy(dom: HTMLElement): void {
     dom.dataset.lpDisposed = '1';
+    (dom as HTMLElement & { __lpCleanup?: () => void }).__lpCleanup?.();
   }
 
   ignoreEvent(): boolean {
@@ -471,6 +485,7 @@ function buildImageDecorations(
   state: EditorState,
   visibleRanges: readonly { from: number; to: number }[],
   frontmatter: { from: number; to: number } | null,
+  excludedRanges: readonly { from: number; to: number }[],
   allowSvgImages: boolean,
   labels: Required<EditorLabels>,
   resolveImageSrc?: (src: string) => Promise<string | null>
@@ -504,6 +519,7 @@ function buildImageDecorations(
         ) {
           continue;
         }
+        if (overlapsRanges(match.from, match.to, excludedRanges)) continue;
         if (selectionIntersects(state, match.from, match.to)) continue;
         if (
           isPositionInCode(state, match.from) ||
@@ -602,6 +618,7 @@ class InlineMathWidget extends WidgetType {
 class CodeBlockToolbarWidget extends WidgetType {
   constructor(
     private readonly language: string,
+    private readonly showLanguage: boolean,
     private readonly code: string,
     private readonly copyLabel: string,
     private readonly copiedLabel: string
@@ -612,6 +629,7 @@ class CodeBlockToolbarWidget extends WidgetType {
   eq(other: CodeBlockToolbarWidget): boolean {
     return (
       other.language === this.language &&
+      other.showLanguage === this.showLanguage &&
       other.code === this.code &&
       other.copyLabel === this.copyLabel &&
       other.copiedLabel === this.copiedLabel
@@ -623,7 +641,7 @@ class CodeBlockToolbarWidget extends WidgetType {
     bar.className = 'cm-lp-codeblock-toolbar';
     bar.setAttribute('contenteditable', 'false');
 
-    if (this.language) {
+    if (this.showLanguage && this.language) {
       const langBadge = document.createElement('span');
       langBadge.className = 'cm-lp-codeblock-lang';
       langBadge.textContent = this.language;
@@ -638,6 +656,13 @@ class CodeBlockToolbarWidget extends WidgetType {
 
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
     const isDisposed = () => bar.dataset.lpDisposed === '1';
+    const clearResetTimer = () => {
+      if (resetTimer !== null) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+    };
+    (bar as HTMLElement & { __lpCleanup?: () => void }).__lpCleanup = clearResetTimer;
     btn.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -667,11 +692,245 @@ class CodeBlockToolbarWidget extends WidgetType {
 
   destroy(dom: HTMLElement): void {
     dom.dataset.lpDisposed = '1';
+    (dom as HTMLElement & { __lpCleanup?: () => void }).__lpCleanup?.();
   }
 
   ignoreEvent(): boolean {
     return true;
   }
+}
+
+class FootnoteRefWidget extends WidgetType {
+  constructor(
+    private readonly id: string,
+    private readonly displayLabel: string,
+    private readonly previewTitle: string,
+    private readonly from: number,
+    private readonly defPos: number | null,
+    private readonly readOnly: boolean
+  ) {
+    super();
+  }
+
+  eq(other: FootnoteRefWidget): boolean {
+    return (
+      other.id === this.id &&
+      other.displayLabel === this.displayLabel &&
+      other.previewTitle === this.previewTitle &&
+      other.from === this.from &&
+      other.defPos === this.defPos &&
+      other.readOnly === this.readOnly
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const sup = document.createElement('sup');
+    sup.className = `cm-lp-footnote-ref${
+      this.defPos === null ? ' is-undefined' : ''
+    }`;
+    sup.dataset.footnoteRef = this.id;
+    sup.textContent = `[${this.displayLabel}]`;
+    if (this.previewTitle) {
+      sup.title = this.previewTitle;
+    }
+
+    sup.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.altKey && this.defPos !== null) {
+        const targetPos = Math.max(
+          0,
+          Math.min(this.defPos, view.state.doc.length)
+        );
+        view.dispatch({
+          selection: this.readOnly ? undefined : { anchor: targetPos },
+          effects: EditorView.scrollIntoView(targetPos, {
+            y: 'center',
+          }),
+        });
+        if (!this.readOnly) view.focus();
+        return;
+      }
+      if (!this.readOnly && !view.state.readOnly) {
+        const editPos = Math.max(0, Math.min(this.from, view.state.doc.length));
+        view.dispatch({
+          selection: { anchor: editPos },
+          scrollIntoView: true,
+        });
+        view.focus();
+      }
+    });
+
+    return sup;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function buildCommentDecorations(
+  state: EditorState,
+  visibleRanges: readonly { from: number; to: number }[],
+  commentRanges: readonly ObsidianCommentRange[]
+): Range<Decoration>[] {
+  if (commentRanges.length === 0) return [];
+  const decos: Range<Decoration>[] = [];
+  const mark = Decoration.mark({ class: 'cm-lp-comment' });
+
+  for (const comment of commentRanges) {
+    if (!overlapsRanges(comment.from, comment.to, visibleRanges)) continue;
+    const startLine = state.doc.lineAt(
+      Math.max(0, Math.min(comment.from, state.doc.length))
+    ).number;
+    const endLine = state.doc.lineAt(
+      Math.max(0, Math.min(comment.to, state.doc.length))
+    ).number;
+    for (let ln = startLine; ln <= endLine; ln += 1) {
+      const line = state.doc.line(ln);
+      const segFrom = Math.max(comment.from, line.from);
+      const segTo = Math.min(comment.to, line.to);
+      if (segTo > segFrom) {
+        decos.push(mark.range(segFrom, segTo));
+      }
+    }
+  }
+
+  return decos;
+}
+
+function buildFootnoteDecorations(
+  state: EditorState,
+  docText: string,
+  visibleRanges: readonly { from: number; to: number }[],
+  frontmatter: { from: number; to: number } | null,
+  commentRanges: readonly ObsidianCommentRange[],
+  excludedRanges: readonly { from: number; to: number }[]
+): Range<Decoration>[] {
+  const decos: Range<Decoration>[] = [];
+  const frontmatterEnd = frontmatter ? frontmatter.to : 0;
+  const defs = parseFootnoteDefinitions(docText, frontmatterEnd).filter(
+    (def) =>
+      !commentRanges.some(
+        (c) => c.from <= def.markerFrom && def.markerTo <= c.to
+      )
+  );
+
+  const defById = new Map<string, FootnoteDefinition>();
+  for (const def of defs) {
+    if (!defById.has(def.id)) {
+      defById.set(def.id, def);
+    }
+  }
+
+  // Assign 1-based numbers by first appearance in the document body (matching Reading Mode),
+  // then append any unreferenced definitions at the end.
+  const indexById = new Map<string, number>();
+  let nextIdx = 1;
+  for (let ln = 1; ln <= state.doc.lines; ln += 1) {
+    const lineObj = state.doc.line(ln);
+    if (
+      frontmatter &&
+      lineObj.from < frontmatter.to &&
+      lineObj.to > frontmatter.from
+    ) {
+      continue;
+    }
+    const lineRefs = parseFootnoteRefsInLine(lineObj.text, lineObj.from);
+    for (const ref of lineRefs) {
+      if (!defById.has(ref.id) || indexById.has(ref.id)) continue;
+      if (overlapsRanges(ref.from, ref.to, excludedRanges)) continue;
+      if (isPositionInCode(state, ref.from)) continue;
+      indexById.set(ref.id, nextIdx);
+      nextIdx += 1;
+    }
+  }
+  for (const def of defs) {
+    if (!indexById.has(def.id)) {
+      indexById.set(def.id, nextIdx);
+      nextIdx += 1;
+    }
+  }
+
+  // 1. Style visible footnote definition lines & `[^id]:` markers
+  const defLineDeco = Decoration.line({ class: 'cm-lp-footnote-def-line' });
+  const defMarkDeco = Decoration.mark({ class: 'cm-lp-footnote-def-mark' });
+  for (const def of defs) {
+    if (!overlapsRanges(def.from, def.to, visibleRanges)) continue;
+    const startLine = state.doc.lineAt(
+      Math.max(0, Math.min(def.from, state.doc.length))
+    ).number;
+    const endLine = state.doc.lineAt(
+      Math.max(0, Math.min(def.to, state.doc.length))
+    ).number;
+    for (let ln = startLine; ln <= endLine; ln += 1) {
+      decos.push(defLineDeco.range(state.doc.line(ln).from));
+    }
+    if (def.markerTo > def.markerFrom && def.markerTo <= state.doc.length) {
+      decos.push(defMarkDeco.range(def.markerFrom, def.markerTo));
+    }
+  }
+
+  // 2. Replace visible inline `[^id]` references when cursor is away
+  const visitedLines = new Set<number>();
+  for (const { from, to } of visibleRanges) {
+    const startLine = state.doc.lineAt(from).number;
+    const endLine = state.doc.lineAt(to).number;
+
+    for (let lineNumber = startLine; lineNumber <= endLine; lineNumber += 1) {
+      if (visitedLines.has(lineNumber)) continue;
+      visitedLines.add(lineNumber);
+
+      const line = state.doc.line(lineNumber);
+      if (
+        frontmatter &&
+        line.from < frontmatter.to &&
+        line.to > frontmatter.from
+      ) {
+        continue;
+      }
+
+      const matches = parseFootnoteRefsInLine(line.text, line.from);
+      for (const match of matches) {
+        if (
+          frontmatter &&
+          match.from < frontmatter.to &&
+          match.to > frontmatter.from
+        ) {
+          continue;
+        }
+        if (overlapsRanges(match.from, match.to, excludedRanges)) continue;
+        if (selectionIntersects(state, match.from, match.to)) continue;
+        if (
+          isPositionInCode(state, match.from) ||
+          isPositionInCode(state, match.to - 1)
+        ) {
+          continue;
+        }
+
+        const def = defById.get(match.id);
+        const num = indexById.get(match.id);
+        const displayLabel = num !== undefined ? String(num) : match.id;
+        const previewTitle = def ? def.content.replace(/\s+/g, ' ').trim() : '';
+
+        decos.push(
+          Decoration.replace({
+            widget: new FootnoteRefWidget(
+              match.id,
+              displayLabel,
+              previewTitle,
+              match.from,
+              def ? def.from : null,
+              state.readOnly
+            ),
+          }).range(match.from, match.to)
+        );
+      }
+    }
+  }
+
+  return decos;
 }
 
 function buildInlineMathDecorations(
@@ -717,11 +976,7 @@ function buildInlineMathDecorations(
         ) {
           continue;
         }
-        if (
-          excludedRanges.some(
-            (range) => match.from < range.to && match.to > range.from
-          )
-        ) {
+        if (overlapsRanges(match.from, match.to, excludedRanges)) {
           continue;
         }
 
@@ -757,13 +1012,19 @@ function buildDecorations(
     ? options.getAllowSvgImages()
     : Boolean(options.allowSvgImages);
 
-  const frontmatter = parseFrontmatterBlock(state.doc.toString());
+  const docText = state.doc.toString();
+  const frontmatter = parseFrontmatterBlock(docText);
   const frontmatterRange = frontmatter
     ? {
         from: frontmatter.from,
         to: state.doc.lineAt(Math.min(frontmatter.to, state.doc.length)).to,
       }
     : null;
+
+  const commentRanges = parseObsidianCommentsInDoc(
+    docText,
+    frontmatterRange?.to ?? 0
+  );
 
   const existingTitles = options.getExistingTitles?.() ?? EMPTY_TITLE_SET;
   const hasNote = (target: string): boolean =>
@@ -784,7 +1045,20 @@ function buildDecorations(
           return false;
         }
 
-        // 0. Fenced code block styling & copy toolbar
+        // Skip syntax decorations that fall inside Obsidian `%%...%%` comments
+        if (
+          name !== 'Document' &&
+          name !== 'Paragraph' &&
+          name !== 'BulletList' &&
+          name !== 'OrderedList' &&
+          name !== 'ListItem' &&
+          name !== 'Blockquote' &&
+          overlapsRanges(node.from, node.to, commentRanges)
+        ) {
+          return false;
+        }
+
+        // 0. Fenced code block styling & copy toolbar (Option 1A — Obsidian style)
         if (name === 'FencedCode') {
           const infoNode = node.node.getChild('CodeInfo');
           const lang = infoNode
@@ -814,10 +1088,23 @@ function buildDecorations(
               ? state.sliceDoc(textNode.from, textNode.to)
               : '';
             const firstLine = state.doc.line(startLine);
+            const firstLineActive = selectionIntersects(
+              state,
+              firstLine.from,
+              firstLine.to
+            );
+
+            if (!firstLineActive && firstLine.to > firstLine.from) {
+              decos.push(
+                Decoration.replace({}).range(firstLine.from, firstLine.to)
+              );
+            }
+
             decos.push(
               Decoration.widget({
                 widget: new CodeBlockToolbarWidget(
                   lang,
+                  !firstLineActive,
                   codeText,
                   labels.copyCode,
                   labels.copiedCode
@@ -825,6 +1112,25 @@ function buildDecorations(
                 side: 1,
               }).range(firstLine.to)
             );
+
+            if (endLine > startLine) {
+              const lastLine = state.doc.line(endLine);
+              const isClosingFenceLine = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*$/.test(
+                lastLine.text
+              );
+              if (
+                isClosingFenceLine &&
+                !selectionIntersects(state, lastLine.from, lastLine.to) &&
+                lastLine.to > lastLine.from
+              ) {
+                decos.push(
+                  Decoration.mark({ class: 'cm-lp-codeblock-fence-dim' }).range(
+                    lastLine.from,
+                    lastLine.to
+                  )
+                );
+              }
+            }
           }
           return false;
         }
@@ -1025,6 +1331,12 @@ function buildDecorations(
     });
   }
 
+  const commentDecos = buildCommentDecorations(
+    state,
+    view.visibleRanges,
+    commentRanges
+  );
+
   const activeResolveImageSrc = options.getResolveImageSrc
     ? options.getResolveImageSrc()
     : options.resolveImageSrc;
@@ -1032,6 +1344,7 @@ function buildDecorations(
     state,
     view.visibleRanges,
     frontmatterRange,
+    commentRanges,
     allowSvgImages,
     labels,
     activeResolveImageSrc
@@ -1041,25 +1354,18 @@ function buildDecorations(
     to: deco.to,
   }));
 
+  const wikilinkExcludedRanges = [...commentRanges, ...imageRanges];
   const wikilinkDecos = buildWikilinkDecorations({
     state,
     visibleRanges: view.visibleRanges,
     frontmatter: frontmatterRange,
     hasNote,
+    excludedRanges: wikilinkExcludedRanges,
   });
-  const filteredWikilinkDecos =
-    imageRanges.length === 0
-      ? wikilinkDecos
-      : wikilinkDecos.filter(
-          (deco) =>
-            !imageRanges.some(
-              (range) => deco.from < range.to && deco.to > range.from
-            )
-        );
 
   const highlightExcludedRanges = [
-    ...imageRanges,
-    ...filteredWikilinkDecos.map((deco) => ({ from: deco.from, to: deco.to })),
+    ...wikilinkExcludedRanges,
+    ...wikilinkDecos.map((deco) => ({ from: deco.from, to: deco.to })),
   ];
   const highlightDecos = buildHighlightDecorations(
     state,
@@ -1082,10 +1388,27 @@ function buildDecorations(
       )
     : [];
 
-  decos.push(...filteredWikilinkDecos);
+  const footnoteExcludedRanges = [
+    ...inlineMathExcludedRanges,
+    ...inlineMathDecos.map((deco) => ({ from: deco.from, to: deco.to })),
+  ];
+  const footnoteDecos = features.footnotes
+    ? buildFootnoteDecorations(
+        state,
+        docText,
+        view.visibleRanges,
+        frontmatterRange,
+        commentRanges,
+        footnoteExcludedRanges
+      )
+    : [];
+
+  decos.push(...commentDecos);
+  decos.push(...wikilinkDecos);
   decos.push(...imageDecos);
   decos.push(...highlightDecos);
   decos.push(...inlineMathDecos);
+  decos.push(...footnoteDecos);
 
   return Decoration.set(decos, true);
 }
