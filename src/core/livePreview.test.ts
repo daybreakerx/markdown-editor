@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -496,6 +498,36 @@ describe('unordered list bullet rendering', () => {
         view.dom.querySelectorAll('.cm-lp-ordered-mark')
       ).map((el) => el.textContent);
       expect(orderedMarks).toEqual(['1.', '2.', '1.', '10)']);
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
+
+  it('keeps checked task checkbox checkmark out of flow so inline baseline matches unchecked checkboxes', () => {
+    const doc = '- [ ] unchecked\n- [x] checked';
+    const { view, parent } = createView(doc, doc.length);
+    try {
+      const checkboxes = Array.from(
+        view.dom.querySelectorAll<HTMLInputElement>('.cm-lp-checkbox')
+      );
+      expect(checkboxes).toHaveLength(2);
+      expect(checkboxes[0]?.checked).toBe(false);
+      expect(checkboxes[1]?.checked).toBe(true);
+
+      const css = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8');
+      const baseMatch = css.match(
+        /\.dme-editor\s+\.cm-lp-checkbox,\s*\.dme-reading\s+\.dme-checkbox\s*\{([^}]*)\}/
+      );
+      expect(baseMatch?.[1]).toBeDefined();
+      expect(baseMatch?.[1]).toContain('display: inline-block;');
+      expect(baseMatch?.[1]).not.toContain('inline-grid');
+
+      const afterMatch = css.match(
+        /\.dme-editor\s+\.cm-lp-checkbox:checked::after,\s*\.dme-reading\s+\.dme-checkbox:checked::after\s*\{([^}]*)\}/
+      );
+      expect(afterMatch?.[1]).toBeDefined();
+      expect(afterMatch?.[1]).toContain('position: absolute;');
     } finally {
       view.destroy();
       parent.remove();
